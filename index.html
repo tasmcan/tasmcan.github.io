@@ -23,6 +23,11 @@
    ============================================================ */
 const DB_URL = "https://novo-p-8a838-default-rtdb.europe-west1.firebasedatabase.app";
 
+/* --- Süre ayarları (saniye) — istediğiniz gibi değiştirin --- */
+const READY_SECS = 10;   // ilk oyuncu Hazır dedikten sonra elin dağıtılmasına kalan süre
+const DECIDE_SECS = 15;  // kart değiştirme + oyna/pas kararı için süre
+const OFFER_SECS = 10;   // kasa açamadığında kart çektirme fırsatı süresi
+
 const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
 const dbOK = () => typeof DB_URL === "string" && DB_URL.startsWith("https://");
@@ -54,7 +59,8 @@ const SUITS = ["♠", "♥", "♦", "♣"];
 const RANK_LABEL = { 11: "J", 12: "Q", 13: "K", 14: "A" };
 const START_CHIPS = 2000;
 const ANTE_OPTIONS = [25, 50, 100, 250];
-const MAX_SEATS = 4; // 52 kartlık deste ile her oyuncuya 5+5 yedek kart sığması için
+const MAX_SEATS = 4;
+const ONLINE_MS = 12000;
 const BONUS_PAY = { 3: 8, 4: 30, 5: 60, 6: 100, 7: 200, 8: 250, 9: 500 };
 const BET_PAY = { 0: 1, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 7, 7: 20, 8: 40, 9: 100 };
 const HAND_NAMES = {
@@ -127,15 +133,24 @@ function dealerQualifies(ev, cards) {
   return rs.includes(14) && rs.includes(13);
 }
 
+/* Kasanın en yüksek kartını yedek kartla değiştir (deterministik) */
+function swapHighest(dealer, card) {
+  let hi = 0;
+  for (let i = 1; i < dealer.length; i++) if (dealer[i].r > dealer[hi].r) hi = i;
+  const nd = [...dealer];
+  nd[hi] = card;
+  return nd;
+}
+
 const fmt = (n) => "$" + n.toLocaleString("en-US");
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const makeCode = () => Array.from({ length: 5 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join("");
 
-/* Bir oyuncunun sonucu: {text, delta} */
+/* Bir oyuncunun sonucu: {text, delta, detail} */
 function settleHand(hand, dealerCards) {
   const a = hand.ante || 50;
   const bet = a * 2;
-  if (hand.action === "fold") return { text: "Pas", delta: 0 };
+  if (hand.action === "fold") return { text: "Pas", delta: 0, detail: "Pas — ante ve bonus kasada kaldı." };
   const pB = bestHand(hand.cards);
   const dEv = evalFive(dealerCards);
   if (!dealerQualifies(dEv, dealerCards))
@@ -147,6 +162,20 @@ function settleHand(hand, dealerCards) {
   }
   if (cmp < 0) return { text: "Kaybetti -" + bet, delta: -bet, detail: "Kasa " + HAND_NAMES[dEv.rank] + " ile kazandı." };
   return { text: "Berabere", delta: a, detail: "Berabere — ante ve bet iade edildi." };
+}
+
+/* Ortak masa: kasanın son hali ve elin çözülüp çözülmediği */
+function gameStatus(g, nowT) {
+  if (!g || !g.hands) return { allDone: false, settled: false, finalDealer: null, offerOpen: false };
+  const arr = Object.values(g.hands);
+  const allDone = arr.length > 0 && arr.every((h) => h.status === "done");
+  if (!allDone) return { allDone: false, settled: false, finalDealer: g.dealer, offerOpen: false };
+  const qualified0 = dealerQualifies(evalFive(g.dealer), g.dealer);
+  const swapped = g.dealerSwap && g.dealerReserve && g.dealerReserve.length > 0;
+  const finalDealer = swapped ? swapHighest(g.dealer, g.dealerReserve[0]) : g.dealer;
+  const offerOpen = !qualified0 && !swapped && g.offer && nowT <= g.offer.until;
+  const settled = qualified0 || swapped || (g.offer && nowT > g.offer.until);
+  return { allDone, settled, finalDealer, offerOpen, qualified0, swapped };
 }
 
 /* ---------- kart görseli ---------- */
@@ -199,12 +228,15 @@ function NovoPoker() {
   const [joinInput, setJoinInput] = useState("");
   const [lobbyMsg, setLobbyMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const [openTables, setOpenTables] = useState([]);
+  const [clock, setClock] = useState(Date.now());
 
   /* solo mod durumu */
-  const [sPhase, setSPhase] = useState("bet");
+  const [sPhase, setSPhase] = useState("bet"); // bet | decide | offer | showdown
   const [sDeck, setSDeck] = useState([]);
   const [sPlayer, setSPlayer] = useState([]);
   const [sDealer, setSDealer] = useState([]);
+  const [sSwapped, setSSwapped] = useState(false);
 
   /* ortak durum */
   const [selected, setSelected] = useState([]);
@@ -214,9 +246,9 @@ function NovoPoker() {
 
   const meRef = useRef({});
   meRef.current = { name, chips, hands: stats.hands, wins: stats.wins, last: lastHand };
-  const procRef = useRef(0);     // ante'si düşülmüş son el numarası
-  const resRef = useRef(0);      // sonucu işlenmiş son el numarası
-  const readyRef = useRef(false);
+  const procRef = useRef(0);
+  const resRef = useRef(0);
+  const dealingRef = useRef(false);
 
   /* --- açılış --- */
   useEffect(() => {
@@ -236,6 +268,12 @@ function NovoPoker() {
     } else setScreen("name");
   }, []);
 
+  /* --- saat (geri sayım göstergeleri için) --- */
+  useEffect(() => {
+    const t = setInterval(() => setClock(Date.now()), 500);
+    return () => clearInterval(t);
+  }, []);
+
   const persistLocal = useCallback((c, st, last) => {
     LS.set("profile", { name: meRef.current.name, chips: c, hands: st.hands, wins: st.wins, last: last !== undefined ? last : meRef.current.last });
   }, []);
@@ -251,13 +289,33 @@ function NovoPoker() {
     });
   }, [pid]);
 
-  /* --- oda: yeni el / sonuç işleme --- */
+  /* --- açık masalar listesi (lobide) --- */
+  useEffect(() => {
+    if (screen !== "lobby" || !dbOK()) return;
+    let alive = true;
+    const load = async () => {
+      const idx = await dbGet("lobby");
+      if (!alive || !idx) { if (alive) setOpenTables([]); return; }
+      const nowT = Date.now();
+      const rows = Object.entries(idx)
+        .map(([code, v]) => ({ code, n: v.n || 1, ts: v.ts || 0 }))
+        .filter((r) => nowT - r.ts < 40000)
+        .sort((a, b) => b.ts - a.ts)
+        .slice(0, 10);
+      setOpenTables(rows);
+    };
+    load();
+    const t = setInterval(load, 4000);
+    return () => { alive = false; clearInterval(t); };
+  }, [screen]);
+
+  /* --- oda: yeni el + sonuç işleme --- */
   const handleGame = useCallback((data, code) => {
     const g = data && data.game;
     if (!g || !g.round || !g.hands) return;
     const myHand = g.hands[pid];
 
-    // yeni el dağıtıldı: ante + bonus düş, bonus ödemesini yap
+    // yeni el: ante + bonus düş, anında bonus öde
     if (myHand && g.round > procRef.current) {
       procRef.current = g.round; saveGuards(code);
       const a = myHand.ante || 50;
@@ -271,27 +329,100 @@ function NovoPoker() {
       setChips(c);
       persistLocal(c, { hands: meRef.current.hands, wins: meRef.current.wins });
       setSelected([]); setResult(null);
-      readyRef.current = false;
     }
 
-    // herkes bitirdi mi? kasayı aç ve kendi sonucumu bir kez uygula
-    const arr = Object.values(g.hands);
-    const allDone = arr.length > 0 && arr.every((h) => h.status === "done");
-    if (allDone && g.round > resRef.current) {
+    // el çözüldüyse sonucumu bir kez uygula (kart çektirme bedeli dahil)
+    const st = gameStatus(g, Date.now());
+    if (st.allDone && st.settled && g.round > resRef.current) {
       resRef.current = g.round; saveGuards(code);
       if (myHand) {
-        const r = settleHand(myHand, g.dealer);
-        const newChips = meRef.current.chips + r.delta;
-        const won = r.text.indexOf("Kazandı") === 0 || r.text.indexOf("Açar") === 0;
+        const r = settleHand(myHand, st.finalDealer);
+        const swapCost = (g.dealerSwap && g.dealerSwap.by === pid) ? (myHand.ante || 50) : 0;
+        const newChips = meRef.current.chips + r.delta - swapCost;
+        const won = r.delta > 0;
         const newStats = { hands: meRef.current.hands + 1, wins: meRef.current.wins + (won ? 1 : 0) };
+        const detail = r.detail + (swapCost ? " Kasaya kart çektirdiniz (-" + fmt(swapCost) + ")." : "");
         setChips(newChips); setStats(newStats); setLastHand(r.text);
-        setResult({ text: r.text, detail: r.detail || (r.text === "Pas" ? "Pas geçtiniz — ante ve bonus kasada kaldı." : "") , delta: r.delta });
+        setResult({ text: r.text, detail, delta: r.delta - swapCost });
         persistLocal(newChips, newStats, r.text);
       }
     }
   }, [pid, persistLocal, saveGuards]);
 
-  /* --- oda: kalp atışı + veri çekme (2 sn'de bir) --- */
+  /* --- oda: zamanlayıcı görevleri (herhangi bir istemci yürütebilir) --- */
+  const executeDeal = useCallback(async (code, g, readyEntries) => {
+    dealingRef.current = true;
+    try {
+      const target = (g && g.round ? g.round : 0) + 1;
+      const cur = await dbGet("rooms/" + code + "/game/round");
+      if (cur && cur >= target) return; // başka istemci dağıtmış
+      const deck = makeDeck();
+      const hands = {};
+      readyEntries.slice(0, MAX_SEATS).forEach(([id, p]) => {
+        hands[id] = {
+          cards: deck.splice(0, 5),
+          reserve: deck.splice(0, 5),
+          ante: p.ante || 50,
+          status: "deciding",
+          bought: false,
+        };
+      });
+      const dealerCards = deck.splice(0, 5);
+      const dealerReserve = deck.splice(0, 1);
+      await dbPut("rooms/" + code + "/game", {
+        round: target, dealer: dealerCards, dealerReserve, hands,
+        decideUntil: Date.now() + DECIDE_SECS * 1000, ts: Date.now(),
+      });
+      await dbPatch("rooms/" + code, { readyUntil: null });
+      for (const [id] of readyEntries) await dbPatch("rooms/" + code + "/players/" + id, { ready: false });
+    } finally { dealingRef.current = false; }
+  }, []);
+
+  const runTimers = useCallback(async (data, code) => {
+    const nowT = Date.now();
+    const g = data.game;
+    const players = data.players || {};
+    const entries = Object.entries(players);
+    const online = (p) => p.ts && nowT - p.ts < ONLINE_MS;
+
+    if (g && g.hands) {
+      const st = gameStatus(g, nowT);
+      // 1) karar süresi doldu: bekleyenleri pas say
+      if (!st.allDone && g.decideUntil && nowT > g.decideUntil + 2000) {
+        for (const [id, h] of Object.entries(g.hands)) {
+          if (h.status !== "done") await dbPatch("rooms/" + code + "/game/hands/" + id, { status: "done", action: "fold", timeout: true });
+        }
+        return;
+      }
+      // 2) kasa açamadı: kart çektirme penceresini başlat
+      if (st.allDone && !st.qualified0 && !st.swapped && !g.offer) {
+        await dbPatch("rooms/" + code + "/game/offer", { until: nowT + OFFER_SECS * 1000 });
+        return;
+      }
+      if (!st.settled) return; // el hâlâ sürüyor, yeni el dağıtılmaz
+    }
+
+    // 3) otomatik el dağıtımı (hazır olan en küçük pid'li istemci dağıtır)
+    const readyEntries = entries
+      .filter(([, p]) => p.ready && online(p) && typeof p.chips === "number" && p.chips >= (p.ante || 50) * 2)
+      .sort((a, b) => (a[0] < b[0] ? -1 : 1));
+    if (readyEntries.length > 0) {
+      const onlinePlayers = entries.filter(([, p]) => online(p));
+      const allReady = onlinePlayers.length > 0 && onlinePlayers.every(([, p]) => p.ready);
+      const due = data.readyUntil && nowT > data.readyUntil;
+      if ((due || allReady) && readyEntries[0][0] === pid && !dealingRef.current) {
+        await executeDeal(code, g, readyEntries);
+      }
+    }
+
+    // 4) açık masa listesini güncelle (en küçük pid'li çevrimiçi oyuncu)
+    const onlineIds = entries.filter(([, p]) => online(p)).map(([id]) => id).sort();
+    if (onlineIds[0] === pid) {
+      await dbPatch("lobby/" + code, { n: onlineIds.length, ts: nowT });
+    }
+  }, [pid, executeDeal]);
+
+  /* --- oda döngüsü (2 sn) --- */
   useEffect(() => {
     if (!room || !dbOK()) return;
     let alive = true;
@@ -301,11 +432,12 @@ function NovoPoker() {
       if (!alive || !data) return;
       setRoomData(data);
       handleGame(data, room);
+      runTimers(data, room);
     };
     tick();
     const t = setInterval(tick, 2000);
     return () => { alive = false; clearInterval(t); };
-  }, [room, pushMe, handleGame]);
+  }, [room, pushMe, handleGame, runTimers]);
 
   /* --- isim / lobi --- */
   const submitName = () => {
@@ -320,24 +452,23 @@ function NovoPoker() {
     setBusy(true); setLobbyMsg("");
     const code = makeCode();
     const ok = await dbPut("rooms/" + code, {
-      host: pid,
       players: { [pid]: { name, chips, hands: stats.hands, wins: stats.wins, last: "", ts: Date.now() } },
     });
     setBusy(false);
     if (!ok) { setLobbyMsg("Bağlantı kurulamadı. Firebase adresini ve internetinizi kontrol edin."); return; }
+    await dbPut("lobby/" + code, { n: 1, ts: Date.now() });
     procRef.current = 0; resRef.current = 0; saveGuards(code);
     LS.set("room", code);
     setRoom(code); setResult(null); setScreen("table");
   };
 
-  const joinRoom = async () => {
-    const code = joinInput.trim().toUpperCase();
-    if (code.length !== 5) { setLobbyMsg("Oda kodu 5 karakter olmalı."); return; }
+  const joinByCode = async (raw) => {
+    const code = raw.trim().toUpperCase();
+    if (code.length !== 5) { setLobbyMsg("Masa kodu 5 karakter olmalı."); return; }
     setBusy(true); setLobbyMsg("");
     const data = await dbGet("rooms/" + code);
     setBusy(false);
-    if (!data || !data.players) { setLobbyMsg("Oda bulunamadı. Kodu kontrol edin."); return; }
-    // devam eden veya bitmiş elleri işlenmiş say (geçmişe karışma)
+    if (!data || !data.players) { setLobbyMsg("Masa bulunamadı. Kodu kontrol edin."); return; }
     const curRound = data.game && data.game.round ? data.game.round : 0;
     procRef.current = curRound; resRef.current = curRound; saveGuards(code);
     LS.set("room", code);
@@ -350,48 +481,27 @@ function NovoPoker() {
     setScreen("lobby");
   };
 
-  const playSolo = () => { setRoom(null); setResult(null); setSPhase("bet"); setSPlayer([]); setSDealer([]); setScreen("table"); };
+  const playSolo = () => { setRoom(null); setResult(null); setSPhase("bet"); setSPlayer([]); setSDealer([]); setSSwapped(false); setScreen("table"); };
 
-  /* ================= ODA MODU AKSİYONLARI ================= */
+  /* ================= ODA MODU ================= */
 
   const g = roomData && roomData.game;
   const players = (roomData && roomData.players) || {};
-  const hostPid = roomData && roomData.host;
-  const iAmHost = hostPid === pid;
   const myHand = g && g.hands ? g.hands[pid] : null;
-  const handsArr = g && g.hands ? Object.entries(g.hands) : [];
-  const allDone = handsArr.length > 0 && handsArr.every(([, h]) => h.status === "done");
-  const roundActive = g && g.hands && !allDone;
+  const st = gameStatus(g, clock);
+  const roundActive = g && g.hands && !st.settled;
 
   const toggleReady = async () => {
-    readyRef.current = !readyRef.current;
-    await dbPatch("rooms/" + room + "/players/" + pid, { ready: readyRef.current, ante });
-    // anlık his için yerelde de güncelle
-    setRoomData((d) => d ? { ...d, players: { ...d.players, [pid]: { ...(d.players[pid] || {}), ready: readyRef.current, ante } } } : d);
-  };
-
-  const dealRound = async () => {
-    if (!iAmHost || roundActive) return;
-    const readyIds = Object.entries(players)
-      .filter(([, p]) => p.ready && typeof p.chips === "number" && p.chips >= (p.ante || 50) * 2)
-      .map(([id]) => id)
-      .slice(0, MAX_SEATS);
-    if (readyIds.length === 0) return;
-    const deck = makeDeck();
-    const hands = {};
-    readyIds.forEach((id) => {
-      hands[id] = {
-        cards: deck.splice(0, 5),
-        reserve: deck.splice(0, 5),
-        ante: players[id].ante || 50,
-        status: "deciding",
-        bought: false,
-      };
-    });
-    const dealerCards = deck.splice(0, 5);
-    const round = (g && g.round ? g.round : 0) + 1;
-    await dbPut("rooms/" + room + "/game", { round, dealer: dealerCards, hands, ts: Date.now() });
-    for (const id of readyIds) await dbPatch("rooms/" + room + "/players/" + id, { ready: false });
+    const turningOn = !(players[pid] && players[pid].ready);
+    await dbPatch("rooms/" + room + "/players/" + pid, { ready: turningOn, ante });
+    if (turningOn && (!roomData.readyUntil || roomData.readyUntil < Date.now())) {
+      await dbPatch("rooms/" + room, { readyUntil: Date.now() + READY_SECS * 1000 });
+    }
+    setRoomData((d) => d ? {
+      ...d,
+      readyUntil: turningOn && (!d.readyUntil || d.readyUntil < Date.now()) ? Date.now() + READY_SECS * 1000 : d.readyUntil,
+      players: { ...d.players, [pid]: { ...(d.players[pid] || {}), ready: turningOn, ante } },
+    } : d);
   };
 
   const roomToggleCard = (i) => {
@@ -421,24 +531,19 @@ function NovoPoker() {
     await dbPatch("rooms/" + room + "/game/hands/" + pid, { cards, reserve, bought: true });
   };
 
-  const roomAct = async (action) => { // "bet" | "fold"
+  const roomAct = async (action) => {
     if (!myHand || myHand.status !== "deciding") return;
     if (action === "bet" && chips < (myHand.ante || 50) * 2) return;
     await dbPatch("rooms/" + room + "/game/hands/" + pid, { status: "done", action });
   };
 
-  const forceFoldStalled = async () => {
-    if (!iAmHost || !g || !g.hands) return;
-    for (const [id, h] of Object.entries(g.hands)) {
-      if (h.status !== "done") await dbPatch("rooms/" + room + "/game/hands/" + id, { status: "done", action: "fold" });
-    }
+  const buyDealerCard = async () => {
+    if (!g || g.dealerSwap || !myHand || myHand.action !== "bet") return;
+    if (chips < (myHand.ante || 50)) return;
+    await dbPut("rooms/" + room + "/game/dealerSwap", { by: pid, ts: Date.now() });
   };
 
-  const claimHost = async () => {
-    await dbPatch("rooms/" + room, { host: pid });
-  };
-
-  /* ================= SOLO MOD AKSİYONLARI ================= */
+  /* ================= SOLO MOD ================= */
 
   const soloDeal = () => {
     const cost = ante * 2;
@@ -446,7 +551,7 @@ function NovoPoker() {
     const d = makeDeck();
     const p = d.splice(0, 5);
     const k = d.splice(0, 5);
-    setSDeck(d); setSPlayer(p); setSDealer(k);
+    setSDeck(d); setSPlayer(p); setSDealer(k); setSSwapped(false);
     setSelected([]); setSBought(false); setResult(null);
     let c = chips - cost;
     const ev = evalFive(p);
@@ -475,16 +580,30 @@ function NovoPoker() {
     const c = chips - ante; setChips(c); persistLocal(c, stats);
   };
 
-  const soloFinish = (action) => {
-    const hand = { cards: sPlayer, ante, action };
-    const r = settleHand(hand, sDealer);
-    const newChips = chips + r.delta;
-    const won = r.text.indexOf("Kazandı") === 0 || r.text.indexOf("Açar") === 0;
+  const soloSettle = (dealerCards, action, extraCost) => {
+    const r = settleHand({ cards: sPlayer, ante, action }, dealerCards);
+    const newChips = chips + r.delta - (extraCost || 0);
+    const won = r.delta > 0;
     const newStats = { hands: stats.hands + 1, wins: stats.wins + (won ? 1 : 0) };
+    const detail = r.detail + (extraCost ? " Kasaya kart çektirdiniz (-" + fmt(extraCost) + ")." : "");
     setChips(newChips); setStats(newStats); setLastHand(r.text);
-    setResult({ text: r.text, detail: r.detail || (r.text === "Pas" ? "Pas geçtiniz — ante ve bonus kasada kaldı." : ""), delta: r.delta });
+    setResult({ text: r.text, detail, delta: r.delta - (extraCost || 0) });
     persistLocal(newChips, newStats, r.text);
     setSPhase("showdown");
+  };
+
+  const soloFinish = (action) => {
+    if (action === "fold") { soloSettle(sDealer, "fold", 0); return; }
+    const qualified = dealerQualifies(evalFive(sDealer), sDealer);
+    if (!qualified) { setSPhase("offer"); return; }
+    soloSettle(sDealer, "bet", 0);
+  };
+
+  const soloBuyDealer = () => {
+    if (chips < ante || sDeck.length === 0) return;
+    const nd = swapHighest(sDealer, sDeck[0]);
+    setSDealer(nd); setSSwapped(true);
+    soloSettle(nd, "bet", ante);
   };
 
   const rebuy = () => {
@@ -523,7 +642,14 @@ function NovoPoker() {
       border: "1px solid rgba(202,166,75,.4)", borderRadius: 12,
       background: "rgba(0,0,0,.25)", padding: 12,
     },
+    timer: {
+      display: "inline-block", minWidth: 34, textAlign: "center",
+      border: "1px solid #caa64b", borderRadius: 8, padding: "2px 8px",
+      fontWeight: 700, color: "#d9b95c", fontSize: 14,
+    },
   };
+
+  const secsLeft = (until) => Math.max(0, Math.ceil((until - clock) / 1000));
 
   /* ---------- ekranlar ---------- */
 
@@ -548,7 +674,7 @@ function NovoPoker() {
           placeholder="Masa adınız" maxLength={16} style={{ ...S.input, width: 220 }} />
         <button style={S.btn(true, !nameInput.trim())} onClick={submitName}>Devam</button>
         <div style={{ fontSize: 11, opacity: 0.55, textAlign: "center", maxWidth: 280 }}>
-          Adınız, bakiyeniz ve kartlarınız aynı odadaki oyunculara görünür.
+          Adınız, bakiyeniz ve kartlarınız aynı masadaki oyunculara görünür.
         </div>
       </div>
     );
@@ -577,13 +703,29 @@ function NovoPoker() {
           </button>
           <div style={{ display: "flex", gap: 8 }}>
             <input value={joinInput} onChange={(e) => setJoinInput(e.target.value.toUpperCase())}
-              onKeyDown={(e) => e.key === "Enter" && joinRoom()}
+              onKeyDown={(e) => e.key === "Enter" && joinByCode(joinInput)}
               placeholder="MASA KODU" maxLength={5}
               style={{ ...S.input, flex: 1, letterSpacing: 4, textTransform: "uppercase" }} />
-            <button style={S.btn(false, !dbOK() || busy)} disabled={!dbOK() || busy} onClick={joinRoom}>Katıl</button>
+            <button style={S.btn(false, !dbOK() || busy)} disabled={!dbOK() || busy} onClick={() => joinByCode(joinInput)}>Katıl</button>
           </div>
           {lobbyMsg && <div style={{ fontSize: 12.5, color: "#e0b05a" }}>{lobbyMsg}</div>}
         </div>
+
+        {dbOK() && (
+          <div style={{ ...S.panel, display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ fontSize: 12, letterSpacing: 2, opacity: 0.7 }}>AÇIK MASALAR</div>
+            {openTables.length === 0 ? (
+              <div style={{ fontSize: 12.5, opacity: 0.6 }}>Şu anda açık masa yok — ilk masayı siz kurun.</div>
+            ) : openTables.map((t) => (
+              <div key={t.code} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <b style={{ ...S.gold, letterSpacing: 3, flex: 1 }}>{t.code}</b>
+                <span style={{ fontSize: 12, opacity: 0.7 }}>{t.n} oyuncu</span>
+                <button style={{ ...S.btn(false, busy), padding: "6px 14px", fontSize: 13 }} disabled={busy}
+                  onClick={() => joinByCode(t.code)}>Katıl</button>
+              </div>
+            ))}
+          </div>
+        )}
 
         <button style={S.btn(false, false)} onClick={playSolo}>Tek başına oyna</button>
       </div>
@@ -592,23 +734,25 @@ function NovoPoker() {
 
   /* ================= MASA ================= */
 
-  const now = Date.now();
   const inRoom = !!room;
-  const dealerCards = inRoom ? (g ? g.dealer : []) : sDealer;
+  const dealerCards = inRoom ? (g ? (st.allDone ? st.finalDealer : g.dealer) : []) : sDealer;
   const myCards = inRoom ? (myHand ? myHand.cards : []) : sPlayer;
   const myAnte = inRoom ? (myHand ? myHand.ante : ante) : ante;
   const bought = inRoom ? (myHand ? !!myHand.bought : false) : sBought;
-  const deciding = inRoom ? (myHand && myHand.status === "deciding" && !allDone) : sPhase === "decide";
-  const showDealer = inRoom ? allDone : sPhase === "showdown";
-  const betweenRounds = inRoom ? (!g || allDone) : sPhase === "bet" || sPhase === "showdown";
+  const deciding = inRoom ? (myHand && myHand.status === "deciding" && !st.allDone) : sPhase === "decide";
+  const showDealer = inRoom ? st.allDone : (sPhase === "showdown" || sPhase === "offer");
+  const offerPhase = inRoom ? (st.allDone && !st.settled) : sPhase === "offer";
+  const betweenRounds = inRoom ? (!g || (st.allDone && st.settled)) : (sPhase === "bet" || sPhase === "showdown");
   const iAmReady = inRoom && players[pid] && players[pid].ready;
-  const waitingOthers = inRoom && myHand && myHand.status === "done" && !allDone;
-  const spectating = inRoom && g && !allDone && !myHand;
+  const waitingOthers = inRoom && myHand && myHand.status === "done" && !st.allDone;
+  const spectating = inRoom && g && !st.settled && !myHand;
   const pBestNow = myCards.length ? bestHand(myCards) : null;
   const dEvShow = showDealer && dealerCards && dealerCards.length ? evalFive(dealerCards) : null;
-  const hostStale = inRoom && hostPid && players[hostPid] && now - (players[hostPid].ts || 0) > 30000;
-  const readyCount = Object.values(players).filter((p) => p.ready).length;
+  const swappedShown = inRoom ? (st.allDone && st.swapped) : sSwapped;
   const broke = chips < ANTE_OPTIONS[0] * 2 && betweenRounds;
+  const canBuyDealer = inRoom
+    ? (offerPhase && myHand && myHand.action === "bet" && !(g && g.dealerSwap) && chips >= myAnte)
+    : (sPhase === "offer" && chips >= ante && sDeck.length > 0);
 
   const otherEntries = Object.entries(players)
     .filter(([id]) => id !== pid)
@@ -626,10 +770,9 @@ function NovoPoker() {
       </div>
       <div style={{ fontSize: 12, opacity: 0.6, marginTop: -6 }}>
         {name} · {stats.hands} el · {stats.wins} galibiyet
-        {inRoom && iAmHost ? " · siz kurucusunuz" : ""}
       </div>
 
-      {/* oda başlığı */}
+      {/* oda paneli */}
       {inRoom ? (
         <div style={{ ...S.panel, padding: 10, display: "flex", flexDirection: "column", gap: 8 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -640,16 +783,18 @@ function NovoPoker() {
             <button style={{ ...S.btn(false, false), padding: "4px 10px", fontSize: 12 }} onClick={leaveRoom}>Ayrıl</button>
           </div>
 
-          {/* diğer oyuncular: kartları AÇIK görünür */}
           {otherEntries.length === 0 ? (
-            <div style={{ fontSize: 12, opacity: 0.6 }}>Henüz kimse katılmadı — kodu paylaşın.</div>
+            <div style={{ fontSize: 12, opacity: 0.6 }}>Henüz kimse katılmadı — kodu paylaşın veya lobide görünmesini bekleyin.</div>
           ) : otherEntries.map(([id, p]) => {
-            const online = p.ts && now - p.ts < 12000;
+            const online = p.ts && clock - p.ts < ONLINE_MS;
             const h = g && g.hands ? g.hands[id] : null;
-            const inRound = !!h;
             let statusTxt = "";
-            if (inRound) {
-              if (allDone) statusTxt = settleHand(h, g.dealer).text;
+            if (h) {
+              if (st.allDone && st.settled) {
+                statusTxt = settleHand(h, st.finalDealer).text;
+                if (g.dealerSwap && g.dealerSwap.by === id) statusTxt += " (kart çektirdi)";
+              }
+              else if (st.allDone) statusTxt = "kasa aşaması…";
               else statusTxt = h.status === "done" ? (h.action === "fold" ? "Pas dedi" : "Oynadı ✓") : "düşünüyor…";
             } else if (roundActive) statusTxt = "izliyor";
             else statusTxt = p.ready ? "Hazır ✓ ($" + (p.ante || 50) + ")" : "bekliyor";
@@ -657,11 +802,11 @@ function NovoPoker() {
               <div key={id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
                   <span style={{ width: 8, height: 8, borderRadius: 99, flexShrink: 0, background: online ? "#8fd694" : "#666" }} />
-                  <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}{id === hostPid ? " ♛" : ""}</span>
+                  <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</span>
                   <span style={{ opacity: 0.7, fontSize: 11.5 }}>{statusTxt}</span>
                   <b>{fmt(p.chips || 0)}</b>
                 </div>
-                {inRound && (
+                {h && (
                   <div style={{ display: "flex", gap: 3, paddingLeft: 16, flexWrap: "wrap" }}>
                     {h.cards.map((c, i) => <CardFace key={i} card={c} tiny />)}
                     {h.bought && <span style={{ fontSize: 10, opacity: 0.5, alignSelf: "center" }}>· kart aldı</span>}
@@ -670,12 +815,6 @@ function NovoPoker() {
               </div>
             );
           })}
-
-          {hostStale && !iAmHost && (
-            <button style={{ ...S.btn(false, false), padding: "6px 10px", fontSize: 12 }} onClick={claimHost}>
-              Kurucu çevrimdışı görünüyor — kuruculuğu devral
-            </button>
-          )}
         </div>
       ) : (
         <div style={{ fontSize: 11.5, opacity: 0.5 }}>
@@ -686,7 +825,9 @@ function NovoPoker() {
       {/* kasa */}
       <div style={{ marginTop: 2 }}>
         <div style={{ fontSize: 12, letterSpacing: 2, opacity: 0.7, marginBottom: 6 }}>
-          KASA {showDealer && dEvShow ? "— " + HAND_NAMES[dEvShow.rank] + (dealerQualifies(dEvShow, dealerCards) ? "" : " (açar yok)") : (roundActive || (!inRoom && sPhase === "decide")) ? "— herkes oynayınca açılır" : ""}
+          KASA {showDealer && dEvShow
+            ? "— " + HAND_NAMES[dEvShow.rank] + (dealerQualifies(dEvShow, dealerCards) ? "" : " (açar yok)") + (swappedShown ? " · kart çekti" : "")
+            : (roundActive || (!inRoom && sPhase === "decide")) ? "— herkes oynayınca açılır" : ""}
         </div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           {!dealerCards || dealerCards.length === 0
@@ -701,7 +842,7 @@ function NovoPoker() {
         justifyContent: "center", textAlign: "center", gap: 4, padding: "4px 8px",
       }}>
         {bonusMsg && !betweenRounds && <div style={{ ...S.gold, fontWeight: 700, fontSize: 14 }}>{bonusMsg}</div>}
-        {result && (
+        {result && betweenRounds && (
           <React.Fragment>
             <div style={{
               fontSize: 18, fontWeight: 700,
@@ -712,20 +853,34 @@ function NovoPoker() {
             {result.detail && <div style={{ fontSize: 13, opacity: 0.85, lineHeight: 1.4 }}>{result.detail}</div>}
           </React.Fragment>
         )}
-        {deciding && !result && (
-          <div style={{ fontSize: 13, opacity: 0.8, lineHeight: 1.5 }}>
+        {deciding && (
+          <div style={{ fontSize: 13, opacity: 0.9, lineHeight: 1.6 }}>
             Eliniz: <b style={S.gold}>{pBestNow ? HAND_NAMES[pBestNow.rank] : ""}</b>
-            {!bought && <React.Fragment><br />Değiştirmek için kartlara dokunun</React.Fragment>}
+            {inRoom && g && g.decideUntil && <React.Fragment> · <span style={S.timer}>{secsLeft(g.decideUntil)}s</span></React.Fragment>}
+            {!bought && <React.Fragment><br /><span style={{ opacity: 0.7 }}>Değiştirmek için kartlara dokunun</span></React.Fragment>}
+          </div>
+        )}
+        {offerPhase && (
+          <div style={{ fontSize: 13, opacity: 0.9, lineHeight: 1.6 }}>
+            <b style={{ color: "#e0b05a" }}>Kasa açamadı!</b> Ücret karşılığı kasaya kart çektirilebilir.
+            {inRoom && g && g.offer && <React.Fragment> · <span style={S.timer}>{secsLeft(g.offer.until)}s</span></React.Fragment>}
+            {inRoom && g && g.dealerSwap && <React.Fragment><br />Kart çektirildi, sonuç hesaplanıyor…</React.Fragment>}
           </div>
         )}
         {waitingOthers && (
-          <div style={{ fontSize: 13, opacity: 0.8 }}>Diğer oyuncular bekleniyor… kasa herkes oynayınca açılacak.</div>
+          <div style={{ fontSize: 13, opacity: 0.8 }}>
+            Diğer oyuncular bekleniyor…
+            {g && g.decideUntil && <React.Fragment> <span style={S.timer}>{secsLeft(g.decideUntil)}s</span></React.Fragment>}
+          </div>
         )}
         {spectating && (
           <div style={{ fontSize: 13, opacity: 0.8 }}>El sürüyor — bir sonraki ele katılmak için elin bitmesini bekleyin.</div>
         )}
         {inRoom && betweenRounds && !result && (
-          <div style={{ fontSize: 13, opacity: 0.7 }}>Ante seçip Hazır'a basın. {iAmHost ? "Hazır olanlara eli siz dağıtacaksınız." : "Kurucu eli dağıtınca oyun başlar."}</div>
+          <div style={{ fontSize: 13, opacity: 0.7 }}>Ante seçip Hazır'a basın — süre dolunca el otomatik dağıtılır.</div>
+        )}
+        {inRoom && betweenRounds && roomData && roomData.readyUntil && roomData.readyUntil > clock && (
+          <div style={{ fontSize: 13 }}>El dağıtılıyor: <span style={S.timer}>{secsLeft(roomData.readyUntil)}s</span></div>
         )}
         {!inRoom && sPhase === "bet" && !result && (
           <div style={{ fontSize: 13, opacity: 0.7 }}>Ante seçin ve el dağıtın. Bonus bahsi ante kadardır ve zorunludur.</div>
@@ -754,7 +909,6 @@ function NovoPoker() {
           <button style={S.btn(true, false)} onClick={rebuy}>Çipler bitti — yeniden {fmt(START_CHIPS)} al</button>
         )}
 
-        {/* eller arası: ante + hazır (oda) veya el dağıt (solo) */}
         {betweenRounds && !broke && (
           <React.Fragment>
             <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
@@ -768,16 +922,9 @@ function NovoPoker() {
               ))}
             </div>
             {inRoom ? (
-              <React.Fragment>
-                <button style={S.btn(!iAmReady, chips < ante * 2)} disabled={chips < ante * 2} onClick={toggleReady}>
-                  {iAmReady ? "Hazır ✓ (vazgeç)" : "Hazır — ante $" + ante + " + bonus $" + ante}
-                </button>
-                {iAmHost && (
-                  <button style={S.btn(true, readyCount === 0)} disabled={readyCount === 0} onClick={dealRound}>
-                    El dağıt ({readyCount} hazır)
-                  </button>
-                )}
-              </React.Fragment>
+              <button style={S.btn(!iAmReady, chips < ante * 2)} disabled={chips < ante * 2} onClick={toggleReady}>
+                {iAmReady ? "Hazır ✓ (vazgeç)" : "Hazır — ante $" + ante + " + bonus $" + ante}
+              </button>
             ) : (
               <button style={S.btn(true, chips < ante * 2)} disabled={chips < ante * 2} onClick={soloDeal}>
                 El dağıt — ante ${ante} + bonus ${ante}
@@ -786,7 +933,6 @@ function NovoPoker() {
           </React.Fragment>
         )}
 
-        {/* karar aşaması */}
         {deciding && (
           <React.Fragment>
             {!bought && (
@@ -815,10 +961,14 @@ function NovoPoker() {
           </React.Fragment>
         )}
 
-        {/* kurucu: geciken oyuncular */}
-        {inRoom && iAmHost && roundActive && myHand && myHand.status === "done" && (
-          <button style={{ ...S.btn(false, false), fontSize: 13 }} onClick={forceFoldStalled}>
-            Bekleyenleri pas say (takıldıysa)
+        {offerPhase && canBuyDealer && (
+          <button style={S.btn(true, false)} onClick={inRoom ? buyDealerCard : soloBuyDealer}>
+            Kasaya kart çektir — ${myAnte}
+          </button>
+        )}
+        {!inRoom && sPhase === "offer" && (
+          <button style={S.btn(false, false)} onClick={() => soloSettle(sDealer, "bet", 0)}>
+            Çektirme — sonucu gör
           </button>
         )}
       </div>
