@@ -1,0 +1,836 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Novo Poker — Online Masa</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+<style>
+  html, body { margin: 0; padding: 0; background: #0d1f18; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel" data-presets="react">
+/* ============================================================
+   AYAR — Firebase Realtime Database adresinizi buraya yapıştırın.
+   Örnek: "https://novo-poker-default-rtdb.europe-west1.firebasedatabase.app"
+   (Sondaki / işaretini koymayın)
+   ============================================================ */
+const DB_URL = "https://novo-p-8a838-default-rtdb.europe-west1.firebasedatabase.app";
+
+const { useState, useEffect, useMemo, useCallback, useRef } = React;
+
+const dbOK = () => typeof DB_URL === "string" && DB_URL.startsWith("https://");
+async function dbGet(path) {
+  try { const r = await fetch(DB_URL + "/" + path + ".json"); return r.ok ? await r.json() : null; }
+  catch { return null; }
+}
+async function dbPatch(path, val) {
+  try { const r = await fetch(DB_URL + "/" + path + ".json", { method: "PATCH", body: JSON.stringify(val) }); return r.ok; }
+  catch { return false; }
+}
+async function dbPut(path, val) {
+  try { const r = await fetch(DB_URL + "/" + path + ".json", { method: "PUT", body: JSON.stringify(val) }); return r.ok; }
+  catch { return false; }
+}
+
+const LS = {
+  get(k) { try { const v = localStorage.getItem("novo_" + k); return v === null ? null : JSON.parse(v); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem("novo_" + k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem("novo_" + k); } catch {} },
+};
+function getPid() {
+  let pid = LS.get("pid");
+  if (!pid) { pid = "p" + Math.random().toString(36).slice(2, 10); LS.set("pid", pid); }
+  return pid;
+}
+
+const SUITS = ["♠", "♥", "♦", "♣"];
+const RANK_LABEL = { 11: "J", 12: "Q", 13: "K", 14: "A" };
+const START_CHIPS = 2000;
+const ANTE_OPTIONS = [25, 50, 100, 250];
+const MAX_SEATS = 4; // 52 kartlık deste ile her oyuncuya 5+5 yedek kart sığması için
+const BONUS_PAY = { 3: 8, 4: 30, 5: 60, 6: 100, 7: 200, 8: 250, 9: 500 };
+const BET_PAY = { 0: 1, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 7, 7: 20, 8: 40, 9: 100 };
+const HAND_NAMES = {
+  0: "Yüksek Kart", 1: "Per", 2: "Döper", 3: "Üçlü", 4: "Kent",
+  5: "Renk", 6: "Full House", 7: "Kare", 8: "Straight Flush", 9: "Royal Flush",
+};
+
+/* ---------- deste & değerlendirme ---------- */
+
+function makeDeck() {
+  const d = [];
+  for (let s = 0; s < 4; s++) for (let r = 2; r <= 14; r++) d.push({ r, s });
+  for (let i = d.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [d[i], d[j]] = [d[j], d[i]];
+  }
+  return d;
+}
+
+function evalFive(cards) {
+  const ranks = cards.map((c) => c.r).sort((a, b) => b - a);
+  const suits = cards.map((c) => c.s);
+  const flush = suits.every((s) => s === suits[0]);
+  const uniq = [...new Set(ranks)].sort((a, b) => b - a);
+  let straightHigh = 0;
+  if (uniq.length === 5) {
+    if (uniq[0] - uniq[4] === 4) straightHigh = uniq[0];
+    else if (uniq.join(",") === "14,5,4,3,2") straightHigh = 5;
+  }
+  const counts = {};
+  ranks.forEach((r) => (counts[r] = (counts[r] || 0) + 1));
+  const groups = Object.entries(counts)
+    .map(([r, n]) => [Number(r), n])
+    .sort((a, b) => b[1] - a[1] || b[0] - a[0]);
+
+  if (flush && straightHigh) return { rank: straightHigh === 14 ? 9 : 8, tb: [straightHigh] };
+  if (groups[0][1] === 4) return { rank: 7, tb: [groups[0][0], groups[1][0]] };
+  if (groups[0][1] === 3 && groups[1][1] === 2) return { rank: 6, tb: [groups[0][0], groups[1][0]] };
+  if (flush) return { rank: 5, tb: ranks };
+  if (straightHigh) return { rank: 4, tb: [straightHigh] };
+  if (groups[0][1] === 3) return { rank: 3, tb: [groups[0][0], groups[1][0], groups[2][0]] };
+  if (groups[0][1] === 2 && groups[1][1] === 2) return { rank: 2, tb: [groups[0][0], groups[1][0], groups[2][0]] };
+  if (groups[0][1] === 2) return { rank: 1, tb: [groups[0][0], groups[1][0], groups[2][0], groups[3][0]] };
+  return { rank: 0, tb: ranks };
+}
+
+function bestHand(cards) {
+  if (cards.length <= 5) return { ...evalFive(cards), cards };
+  let best = null;
+  for (let skip = 0; skip < cards.length; skip++) {
+    const five = cards.filter((_, i) => i !== skip);
+    const e = evalFive(five);
+    if (!best || cmpEval(e, best) > 0) best = { ...e, cards: five };
+  }
+  return best;
+}
+
+function cmpEval(a, b) {
+  if (a.rank !== b.rank) return a.rank - b.rank;
+  for (let i = 0; i < Math.max(a.tb.length, b.tb.length); i++) {
+    const x = a.tb[i] || 0, y = b.tb[i] || 0;
+    if (x !== y) return x - y;
+  }
+  return 0;
+}
+
+function dealerQualifies(ev, cards) {
+  if (ev.rank >= 1) return true;
+  const rs = cards.map((c) => c.r);
+  return rs.includes(14) && rs.includes(13);
+}
+
+const fmt = (n) => "$" + n.toLocaleString("en-US");
+const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const makeCode = () => Array.from({ length: 5 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join("");
+
+/* Bir oyuncunun sonucu: {text, delta} */
+function settleHand(hand, dealerCards) {
+  const a = hand.ante || 50;
+  const bet = a * 2;
+  if (hand.action === "fold") return { text: "Pas", delta: 0 };
+  const pB = bestHand(hand.cards);
+  const dEv = evalFive(dealerCards);
+  if (!dealerQualifies(dEv, dealerCards))
+    return { text: "Açar yok +" + a * 2, delta: a * 2, detail: "Kasanın açarı yok — ante 1:1 ödendi, bet iade edildi." };
+  const cmp = cmpEval(pB, dEv);
+  if (cmp > 0) {
+    const mult = BET_PAY[pB.rank] || 1;
+    return { text: "Kazandı +" + (bet * mult + a), delta: bet * mult + a, detail: HAND_NAMES[pB.rank] + " ile kazandınız — bet x" + mult + " ödendi." };
+  }
+  if (cmp < 0) return { text: "Kaybetti -" + bet, delta: -bet, detail: "Kasa " + HAND_NAMES[dEv.rank] + " ile kazandı." };
+  return { text: "Berabere", delta: a, detail: "Berabere — ante ve bet iade edildi." };
+}
+
+/* ---------- kart görseli ---------- */
+
+function CardFace({ card, hidden, selected, onClick, small, tiny }) {
+  const red = card && (card.s === 1 || card.s === 2);
+  const w = tiny ? 30 : small ? 46 : 56;
+  const h = tiny ? 44 : small ? 66 : 80;
+  if (hidden) {
+    return (
+      <div style={{
+        width: w, height: h, borderRadius: tiny ? 5 : 8, flexShrink: 0,
+        background: "repeating-linear-gradient(135deg,#1c3a2e,#1c3a2e 4px,#163025 4px,#163025 8px)",
+        border: "1.5px solid #caa64b", boxShadow: "0 3px 8px rgba(0,0,0,.45)",
+      }} />
+    );
+  }
+  return (
+    <div onClick={onClick} style={{
+      width: w, height: h, borderRadius: tiny ? 5 : 8, background: "#f7f2e4", flexShrink: 0,
+      border: selected ? "2px solid #caa64b" : "1.5px solid #d8d0ba",
+      boxShadow: selected ? "0 0 0 3px rgba(202,166,75,.35), 0 3px 8px rgba(0,0,0,.4)" : "0 2px 6px rgba(0,0,0,.4)",
+      transform: selected ? "translateY(-10px)" : "none",
+      transition: "transform .15s ease",
+      display: "flex", flexDirection: "column", justifyContent: "space-between",
+      padding: tiny ? "2px 3px" : "4px 6px", cursor: onClick ? "pointer" : "default", userSelect: "none",
+      color: red ? "#b3362e" : "#22221e",
+    }}>
+      <div style={{ fontSize: tiny ? 11 : small ? 14 : 17, fontWeight: 700, lineHeight: 1 }}>{RANK_LABEL[card.r] || card.r}</div>
+      <div style={{ fontSize: tiny ? 13 : small ? 20 : 26, textAlign: "center", lineHeight: 1 }}>{SUITS[card.s]}</div>
+      {!tiny && <div style={{ fontSize: small ? 11 : 12, alignSelf: "flex-end", opacity: 0.55, lineHeight: 1 }}>{SUITS[card.s]}</div>}
+    </div>
+  );
+}
+
+/* ---------- ana bileşen ---------- */
+
+function NovoPoker() {
+  const pid = useMemo(getPid, []);
+  const [screen, setScreen] = useState("loading"); // loading | name | lobby | table
+  const [name, setName] = useState("");
+  const [nameInput, setNameInput] = useState("");
+  const [chips, setChips] = useState(START_CHIPS);
+  const [stats, setStats] = useState({ hands: 0, wins: 0 });
+  const [lastHand, setLastHand] = useState("");
+  const [ante, setAnte] = useState(50);
+
+  const [room, setRoom] = useState(null);
+  const [roomData, setRoomData] = useState(null);
+  const [joinInput, setJoinInput] = useState("");
+  const [lobbyMsg, setLobbyMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  /* solo mod durumu */
+  const [sPhase, setSPhase] = useState("bet");
+  const [sDeck, setSDeck] = useState([]);
+  const [sPlayer, setSPlayer] = useState([]);
+  const [sDealer, setSDealer] = useState([]);
+
+  /* ortak durum */
+  const [selected, setSelected] = useState([]);
+  const [sBought, setSBought] = useState(false);
+  const [bonusMsg, setBonusMsg] = useState(null);
+  const [result, setResult] = useState(null);
+
+  const meRef = useRef({});
+  meRef.current = { name, chips, hands: stats.hands, wins: stats.wins, last: lastHand };
+  const procRef = useRef(0);     // ante'si düşülmüş son el numarası
+  const resRef = useRef(0);      // sonucu işlenmiş son el numarası
+  const readyRef = useRef(false);
+
+  /* --- açılış --- */
+  useEffect(() => {
+    const p = LS.get("profile");
+    if (p && p.name) {
+      setName(p.name);
+      setChips(typeof p.chips === "number" ? p.chips : START_CHIPS);
+      setStats({ hands: p.hands || 0, wins: p.wins || 0 });
+      setLastHand(p.last || "");
+      setScreen("lobby");
+      const savedRoom = LS.get("room");
+      if (savedRoom && dbOK()) {
+        const g = LS.get("guards");
+        if (g && g.room === savedRoom) { procRef.current = g.proc || 0; resRef.current = g.res || 0; }
+        setRoom(savedRoom); setScreen("table");
+      }
+    } else setScreen("name");
+  }, []);
+
+  const persistLocal = useCallback((c, st, last) => {
+    LS.set("profile", { name: meRef.current.name, chips: c, hands: st.hands, wins: st.wins, last: last !== undefined ? last : meRef.current.last });
+  }, []);
+  const saveGuards = useCallback((code) => {
+    LS.set("guards", { room: code, proc: procRef.current, res: resRef.current });
+  }, []);
+
+  const pushMe = useCallback(async (code) => {
+    if (!code || !dbOK()) return;
+    const m = meRef.current;
+    await dbPatch("rooms/" + code + "/players/" + pid, {
+      name: m.name, chips: m.chips, hands: m.hands, wins: m.wins, last: m.last || "", ts: Date.now(),
+    });
+  }, [pid]);
+
+  /* --- oda: yeni el / sonuç işleme --- */
+  const handleGame = useCallback((data, code) => {
+    const g = data && data.game;
+    if (!g || !g.round || !g.hands) return;
+    const myHand = g.hands[pid];
+
+    // yeni el dağıtıldı: ante + bonus düş, bonus ödemesini yap
+    if (myHand && g.round > procRef.current) {
+      procRef.current = g.round; saveGuards(code);
+      const a = myHand.ante || 50;
+      let c = meRef.current.chips - a * 2;
+      const ev = evalFive(myHand.cards);
+      if (BONUS_PAY[ev.rank]) {
+        const w = a * BONUS_PAY[ev.rank];
+        c += w;
+        setBonusMsg("Bonus! " + HAND_NAMES[ev.rank] + " — " + fmt(w) + " kazandınız (x" + BONUS_PAY[ev.rank] + ")");
+      } else setBonusMsg(null);
+      setChips(c);
+      persistLocal(c, { hands: meRef.current.hands, wins: meRef.current.wins });
+      setSelected([]); setResult(null);
+      readyRef.current = false;
+    }
+
+    // herkes bitirdi mi? kasayı aç ve kendi sonucumu bir kez uygula
+    const arr = Object.values(g.hands);
+    const allDone = arr.length > 0 && arr.every((h) => h.status === "done");
+    if (allDone && g.round > resRef.current) {
+      resRef.current = g.round; saveGuards(code);
+      if (myHand) {
+        const r = settleHand(myHand, g.dealer);
+        const newChips = meRef.current.chips + r.delta;
+        const won = r.text.indexOf("Kazandı") === 0 || r.text.indexOf("Açar") === 0;
+        const newStats = { hands: meRef.current.hands + 1, wins: meRef.current.wins + (won ? 1 : 0) };
+        setChips(newChips); setStats(newStats); setLastHand(r.text);
+        setResult({ text: r.text, detail: r.detail || (r.text === "Pas" ? "Pas geçtiniz — ante ve bonus kasada kaldı." : "") , delta: r.delta });
+        persistLocal(newChips, newStats, r.text);
+      }
+    }
+  }, [pid, persistLocal, saveGuards]);
+
+  /* --- oda: kalp atışı + veri çekme (2 sn'de bir) --- */
+  useEffect(() => {
+    if (!room || !dbOK()) return;
+    let alive = true;
+    const tick = async () => {
+      await pushMe(room);
+      const data = await dbGet("rooms/" + room);
+      if (!alive || !data) return;
+      setRoomData(data);
+      handleGame(data, room);
+    };
+    tick();
+    const t = setInterval(tick, 2000);
+    return () => { alive = false; clearInterval(t); };
+  }, [room, pushMe, handleGame]);
+
+  /* --- isim / lobi --- */
+  const submitName = () => {
+    const n = nameInput.trim().slice(0, 16);
+    if (!n) return;
+    setName(n);
+    LS.set("profile", { name: n, chips, hands: stats.hands, wins: stats.wins, last: "" });
+    setScreen("lobby");
+  };
+
+  const createRoom = async () => {
+    setBusy(true); setLobbyMsg("");
+    const code = makeCode();
+    const ok = await dbPut("rooms/" + code, {
+      host: pid,
+      players: { [pid]: { name, chips, hands: stats.hands, wins: stats.wins, last: "", ts: Date.now() } },
+    });
+    setBusy(false);
+    if (!ok) { setLobbyMsg("Bağlantı kurulamadı. Firebase adresini ve internetinizi kontrol edin."); return; }
+    procRef.current = 0; resRef.current = 0; saveGuards(code);
+    LS.set("room", code);
+    setRoom(code); setResult(null); setScreen("table");
+  };
+
+  const joinRoom = async () => {
+    const code = joinInput.trim().toUpperCase();
+    if (code.length !== 5) { setLobbyMsg("Oda kodu 5 karakter olmalı."); return; }
+    setBusy(true); setLobbyMsg("");
+    const data = await dbGet("rooms/" + code);
+    setBusy(false);
+    if (!data || !data.players) { setLobbyMsg("Oda bulunamadı. Kodu kontrol edin."); return; }
+    // devam eden veya bitmiş elleri işlenmiş say (geçmişe karışma)
+    const curRound = data.game && data.game.round ? data.game.round : 0;
+    procRef.current = curRound; resRef.current = curRound; saveGuards(code);
+    LS.set("room", code);
+    setRoom(code); setRoomData(data); setResult(null); setScreen("table");
+  };
+
+  const leaveRoom = () => {
+    LS.del("room");
+    setRoom(null); setRoomData(null); setResult(null);
+    setScreen("lobby");
+  };
+
+  const playSolo = () => { setRoom(null); setResult(null); setSPhase("bet"); setSPlayer([]); setSDealer([]); setScreen("table"); };
+
+  /* ================= ODA MODU AKSİYONLARI ================= */
+
+  const g = roomData && roomData.game;
+  const players = (roomData && roomData.players) || {};
+  const hostPid = roomData && roomData.host;
+  const iAmHost = hostPid === pid;
+  const myHand = g && g.hands ? g.hands[pid] : null;
+  const handsArr = g && g.hands ? Object.entries(g.hands) : [];
+  const allDone = handsArr.length > 0 && handsArr.every(([, h]) => h.status === "done");
+  const roundActive = g && g.hands && !allDone;
+
+  const toggleReady = async () => {
+    readyRef.current = !readyRef.current;
+    await dbPatch("rooms/" + room + "/players/" + pid, { ready: readyRef.current, ante });
+    // anlık his için yerelde de güncelle
+    setRoomData((d) => d ? { ...d, players: { ...d.players, [pid]: { ...(d.players[pid] || {}), ready: readyRef.current, ante } } } : d);
+  };
+
+  const dealRound = async () => {
+    if (!iAmHost || roundActive) return;
+    const readyIds = Object.entries(players)
+      .filter(([, p]) => p.ready && typeof p.chips === "number" && p.chips >= (p.ante || 50) * 2)
+      .map(([id]) => id)
+      .slice(0, MAX_SEATS);
+    if (readyIds.length === 0) return;
+    const deck = makeDeck();
+    const hands = {};
+    readyIds.forEach((id) => {
+      hands[id] = {
+        cards: deck.splice(0, 5),
+        reserve: deck.splice(0, 5),
+        ante: players[id].ante || 50,
+        status: "deciding",
+        bought: false,
+      };
+    });
+    const dealerCards = deck.splice(0, 5);
+    const round = (g && g.round ? g.round : 0) + 1;
+    await dbPut("rooms/" + room + "/game", { round, dealer: dealerCards, hands, ts: Date.now() });
+    for (const id of readyIds) await dbPatch("rooms/" + room + "/players/" + id, { ready: false });
+  };
+
+  const roomToggleCard = (i) => {
+    if (!myHand || myHand.status !== "deciding" || myHand.bought) return;
+    setSelected((s) => (s.includes(i) ? s.filter((x) => x !== i) : [...s, i]));
+  };
+
+  const roomExchange = async () => {
+    if (!myHand || myHand.bought || selected.length === 0) return;
+    const a = myHand.ante || 50;
+    if (chips < a) return;
+    const reserve = [...(myHand.reserve || [])];
+    const cards = myHand.cards.map((c, i) => (selected.includes(i) ? reserve.shift() : c));
+    const c = chips - a;
+    setChips(c); persistLocal(c, stats); setSelected([]);
+    await dbPatch("rooms/" + room + "/game/hands/" + pid, { cards, reserve, bought: true });
+  };
+
+  const roomBuySixth = async () => {
+    if (!myHand || myHand.bought) return;
+    const a = myHand.ante || 50;
+    if (chips < a) return;
+    const reserve = [...(myHand.reserve || [])];
+    const cards = [...myHand.cards, reserve.shift()];
+    const c = chips - a;
+    setChips(c); persistLocal(c, stats); setSelected([]);
+    await dbPatch("rooms/" + room + "/game/hands/" + pid, { cards, reserve, bought: true });
+  };
+
+  const roomAct = async (action) => { // "bet" | "fold"
+    if (!myHand || myHand.status !== "deciding") return;
+    if (action === "bet" && chips < (myHand.ante || 50) * 2) return;
+    await dbPatch("rooms/" + room + "/game/hands/" + pid, { status: "done", action });
+  };
+
+  const forceFoldStalled = async () => {
+    if (!iAmHost || !g || !g.hands) return;
+    for (const [id, h] of Object.entries(g.hands)) {
+      if (h.status !== "done") await dbPatch("rooms/" + room + "/game/hands/" + id, { status: "done", action: "fold" });
+    }
+  };
+
+  const claimHost = async () => {
+    await dbPatch("rooms/" + room, { host: pid });
+  };
+
+  /* ================= SOLO MOD AKSİYONLARI ================= */
+
+  const soloDeal = () => {
+    const cost = ante * 2;
+    if (chips < cost) return;
+    const d = makeDeck();
+    const p = d.splice(0, 5);
+    const k = d.splice(0, 5);
+    setSDeck(d); setSPlayer(p); setSDealer(k);
+    setSelected([]); setSBought(false); setResult(null);
+    let c = chips - cost;
+    const ev = evalFive(p);
+    if (BONUS_PAY[ev.rank]) {
+      const w = ante * BONUS_PAY[ev.rank];
+      c += w;
+      setBonusMsg("Bonus! " + HAND_NAMES[ev.rank] + " — " + fmt(w) + " kazandınız (x" + BONUS_PAY[ev.rank] + ")");
+    } else setBonusMsg(null);
+    setChips(c); persistLocal(c, stats);
+    setSPhase("decide");
+  };
+
+  const soloExchange = () => {
+    if (chips < ante || selected.length === 0 || sBought) return;
+    const d = [...sDeck];
+    const p = sPlayer.map((c, i) => (selected.includes(i) ? d.shift() : c));
+    setSDeck(d); setSPlayer(p); setSelected([]); setSBought(true);
+    const c = chips - ante; setChips(c); persistLocal(c, stats);
+  };
+
+  const soloBuySixth = () => {
+    if (chips < ante || sBought) return;
+    const d = [...sDeck];
+    setSPlayer([...sPlayer, d.shift()]);
+    setSDeck(d); setSelected([]); setSBought(true);
+    const c = chips - ante; setChips(c); persistLocal(c, stats);
+  };
+
+  const soloFinish = (action) => {
+    const hand = { cards: sPlayer, ante, action };
+    const r = settleHand(hand, sDealer);
+    const newChips = chips + r.delta;
+    const won = r.text.indexOf("Kazandı") === 0 || r.text.indexOf("Açar") === 0;
+    const newStats = { hands: stats.hands + 1, wins: stats.wins + (won ? 1 : 0) };
+    setChips(newChips); setStats(newStats); setLastHand(r.text);
+    setResult({ text: r.text, detail: r.detail || (r.text === "Pas" ? "Pas geçtiniz — ante ve bonus kasada kaldı." : ""), delta: r.delta });
+    persistLocal(newChips, newStats, r.text);
+    setSPhase("showdown");
+  };
+
+  const rebuy = () => {
+    const c = START_CHIPS;
+    setChips(c); persistLocal(c, stats);
+    if (!room) { setSPhase("bet"); setResult(null); }
+  };
+
+  /* ---------- stiller ---------- */
+  const S = {
+    page: {
+      minHeight: "100vh", display: "flex", flexDirection: "column",
+      background: "radial-gradient(ellipse at 50% 30%, #1e4433 0%, #142e23 55%, #0d1f18 100%)",
+      color: "#efe9d6", fontFamily: "Georgia, 'Times New Roman', serif",
+      maxWidth: 520, margin: "0 auto", position: "relative",
+    },
+    gold: { color: "#d9b95c" },
+    btn: (primary, disabled) => ({
+      padding: "12px 18px", borderRadius: 10, border: "1.5px solid #caa64b",
+      background: primary ? "linear-gradient(180deg,#d9b95c,#b8923a)" : "rgba(0,0,0,.25)",
+      color: primary ? "#1d1508" : "#efe9d6",
+      fontWeight: 700, fontSize: 15, fontFamily: "inherit",
+      opacity: disabled ? 0.4 : 1, cursor: disabled ? "default" : "pointer",
+      touchAction: "manipulation",
+    }),
+    input: {
+      padding: "12px 16px", borderRadius: 10, border: "1.5px solid #caa64b",
+      background: "rgba(0,0,0,.3)", color: "#efe9d6", fontSize: 16,
+      fontFamily: "inherit", outline: "none", textAlign: "center",
+    },
+    chipPill: {
+      background: "rgba(0,0,0,.35)", border: "1px solid #caa64b", borderRadius: 999,
+      padding: "6px 14px", fontWeight: 700, letterSpacing: ".5px",
+    },
+    panel: {
+      border: "1px solid rgba(202,166,75,.4)", borderRadius: 12,
+      background: "rgba(0,0,0,.25)", padding: 12,
+    },
+  };
+
+  /* ---------- ekranlar ---------- */
+
+  if (screen === "loading") {
+    return <div style={{ ...S.page, alignItems: "center", justifyContent: "center" }}>
+      <div style={{ ...S.gold, fontSize: 22, letterSpacing: 4 }}>NOVO POKER</div>
+    </div>;
+  }
+
+  if (screen === "name") {
+    return (
+      <div style={{ ...S.page, alignItems: "center", justifyContent: "center", padding: 24, gap: 18 }}>
+        <div style={{ textAlign: "center" }}>
+          <div style={{ ...S.gold, fontSize: 34, letterSpacing: 6, fontWeight: 700 }}>NOVO</div>
+          <div style={{ fontSize: 15, letterSpacing: 10, opacity: 0.85, marginTop: -2 }}>POKER</div>
+        </div>
+        <div style={{ fontSize: 14, opacity: 0.85, textAlign: "center", maxWidth: 300, lineHeight: 1.5 }}>
+          Ortak masada, aynı kasaya karşı oynayın. Başlangıç bakiyeniz {fmt(START_CHIPS)} çip — gerçek para kullanılmaz.
+        </div>
+        <input value={nameInput} onChange={(e) => setNameInput(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && submitName()}
+          placeholder="Masa adınız" maxLength={16} style={{ ...S.input, width: 220 }} />
+        <button style={S.btn(true, !nameInput.trim())} onClick={submitName}>Devam</button>
+        <div style={{ fontSize: 11, opacity: 0.55, textAlign: "center", maxWidth: 280 }}>
+          Adınız, bakiyeniz ve kartlarınız aynı odadaki oyunculara görünür.
+        </div>
+      </div>
+    );
+  }
+
+  if (screen === "lobby") {
+    return (
+      <div style={{ ...S.page, padding: 24, gap: 16, justifyContent: "center" }}>
+        <div style={{ textAlign: "center", marginBottom: 6 }}>
+          <div style={{ ...S.gold, fontSize: 30, letterSpacing: 6, fontWeight: 700 }}>NOVO</div>
+          <div style={{ fontSize: 14, letterSpacing: 9, opacity: 0.85, marginTop: -2 }}>POKER</div>
+          <div style={{ fontSize: 13, opacity: 0.7, marginTop: 10 }}>Hoş geldin, <b style={S.gold}>{name}</b> · {fmt(chips)}</div>
+        </div>
+
+        {!dbOK() && (
+          <div style={{ ...S.panel, borderColor: "#e0b05a", fontSize: 12.5, lineHeight: 1.55 }}>
+            ⚠️ <b>Online mod kapalı.</b> Dosyanın en üstündeki <code>DB_URL</code> satırına Firebase
+            adresinizi yapıştırın. Şimdilik sadece tek başına oynayabilirsiniz.
+          </div>
+        )}
+
+        <div style={{ ...S.panel, display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ fontSize: 12, letterSpacing: 2, opacity: 0.7 }}>ORTAK MASA (en fazla {MAX_SEATS} oyuncu)</div>
+          <button style={S.btn(true, !dbOK() || busy)} disabled={!dbOK() || busy} onClick={createRoom}>
+            {busy ? "..." : "Yeni masa kur"}
+          </button>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input value={joinInput} onChange={(e) => setJoinInput(e.target.value.toUpperCase())}
+              onKeyDown={(e) => e.key === "Enter" && joinRoom()}
+              placeholder="MASA KODU" maxLength={5}
+              style={{ ...S.input, flex: 1, letterSpacing: 4, textTransform: "uppercase" }} />
+            <button style={S.btn(false, !dbOK() || busy)} disabled={!dbOK() || busy} onClick={joinRoom}>Katıl</button>
+          </div>
+          {lobbyMsg && <div style={{ fontSize: 12.5, color: "#e0b05a" }}>{lobbyMsg}</div>}
+        </div>
+
+        <button style={S.btn(false, false)} onClick={playSolo}>Tek başına oyna</button>
+      </div>
+    );
+  }
+
+  /* ================= MASA ================= */
+
+  const now = Date.now();
+  const inRoom = !!room;
+  const dealerCards = inRoom ? (g ? g.dealer : []) : sDealer;
+  const myCards = inRoom ? (myHand ? myHand.cards : []) : sPlayer;
+  const myAnte = inRoom ? (myHand ? myHand.ante : ante) : ante;
+  const bought = inRoom ? (myHand ? !!myHand.bought : false) : sBought;
+  const deciding = inRoom ? (myHand && myHand.status === "deciding" && !allDone) : sPhase === "decide";
+  const showDealer = inRoom ? allDone : sPhase === "showdown";
+  const betweenRounds = inRoom ? (!g || allDone) : sPhase === "bet" || sPhase === "showdown";
+  const iAmReady = inRoom && players[pid] && players[pid].ready;
+  const waitingOthers = inRoom && myHand && myHand.status === "done" && !allDone;
+  const spectating = inRoom && g && !allDone && !myHand;
+  const pBestNow = myCards.length ? bestHand(myCards) : null;
+  const dEvShow = showDealer && dealerCards && dealerCards.length ? evalFive(dealerCards) : null;
+  const hostStale = inRoom && hostPid && players[hostPid] && now - (players[hostPid].ts || 0) > 30000;
+  const readyCount = Object.values(players).filter((p) => p.ready).length;
+  const broke = chips < ANTE_OPTIONS[0] * 2 && betweenRounds;
+
+  const otherEntries = Object.entries(players)
+    .filter(([id]) => id !== pid)
+    .sort((a, b) => (b[1].chips || 0) - (a[1].chips || 0));
+
+  return (
+    <div style={{ ...S.page, padding: "14px 14px 20px", gap: 12 }}>
+      {/* üst bar */}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div>
+          <span style={{ ...S.gold, fontWeight: 700, letterSpacing: 3 }}>NOVO</span>
+          <span style={{ letterSpacing: 3, opacity: 0.8 }}> POKER</span>
+        </div>
+        <div style={S.chipPill}>{fmt(chips)}</div>
+      </div>
+      <div style={{ fontSize: 12, opacity: 0.6, marginTop: -6 }}>
+        {name} · {stats.hands} el · {stats.wins} galibiyet
+        {inRoom && iAmHost ? " · siz kurucusunuz" : ""}
+      </div>
+
+      {/* oda başlığı */}
+      {inRoom ? (
+        <div style={{ ...S.panel, padding: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ fontSize: 13 }}>
+              Masa: <b style={{ ...S.gold, letterSpacing: 3 }}>{room}</b>
+              <span style={{ opacity: 0.55, fontSize: 11 }}> — kodu arkadaşına gönder</span>
+            </div>
+            <button style={{ ...S.btn(false, false), padding: "4px 10px", fontSize: 12 }} onClick={leaveRoom}>Ayrıl</button>
+          </div>
+
+          {/* diğer oyuncular: kartları AÇIK görünür */}
+          {otherEntries.length === 0 ? (
+            <div style={{ fontSize: 12, opacity: 0.6 }}>Henüz kimse katılmadı — kodu paylaşın.</div>
+          ) : otherEntries.map(([id, p]) => {
+            const online = p.ts && now - p.ts < 12000;
+            const h = g && g.hands ? g.hands[id] : null;
+            const inRound = !!h;
+            let statusTxt = "";
+            if (inRound) {
+              if (allDone) statusTxt = settleHand(h, g.dealer).text;
+              else statusTxt = h.status === "done" ? (h.action === "fold" ? "Pas dedi" : "Oynadı ✓") : "düşünüyor…";
+            } else if (roundActive) statusTxt = "izliyor";
+            else statusTxt = p.ready ? "Hazır ✓ ($" + (p.ante || 50) + ")" : "bekliyor";
+            return (
+              <div key={id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                  <span style={{ width: 8, height: 8, borderRadius: 99, flexShrink: 0, background: online ? "#8fd694" : "#666" }} />
+                  <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}{id === hostPid ? " ♛" : ""}</span>
+                  <span style={{ opacity: 0.7, fontSize: 11.5 }}>{statusTxt}</span>
+                  <b>{fmt(p.chips || 0)}</b>
+                </div>
+                {inRound && (
+                  <div style={{ display: "flex", gap: 3, paddingLeft: 16, flexWrap: "wrap" }}>
+                    {h.cards.map((c, i) => <CardFace key={i} card={c} tiny />)}
+                    {h.bought && <span style={{ fontSize: 10, opacity: 0.5, alignSelf: "center" }}>· kart aldı</span>}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          {hostStale && !iAmHost && (
+            <button style={{ ...S.btn(false, false), padding: "6px 10px", fontSize: 12 }} onClick={claimHost}>
+              Kurucu çevrimdışı görünüyor — kuruculuğu devral
+            </button>
+          )}
+        </div>
+      ) : (
+        <div style={{ fontSize: 11.5, opacity: 0.5 }}>
+          Tek kişilik mod · <span style={{ textDecoration: "underline", cursor: "pointer" }} onClick={leaveRoom}>lobiye dön</span>
+        </div>
+      )}
+
+      {/* kasa */}
+      <div style={{ marginTop: 2 }}>
+        <div style={{ fontSize: 12, letterSpacing: 2, opacity: 0.7, marginBottom: 6 }}>
+          KASA {showDealer && dEvShow ? "— " + HAND_NAMES[dEvShow.rank] + (dealerQualifies(dEvShow, dealerCards) ? "" : " (açar yok)") : (roundActive || (!inRoom && sPhase === "decide")) ? "— herkes oynayınca açılır" : ""}
+        </div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {!dealerCards || dealerCards.length === 0
+            ? [0, 1, 2, 3, 4].map((i) => <CardFace key={i} hidden small />)
+            : dealerCards.map((c, i) => <CardFace key={i} card={c} small hidden={!showDealer && i > 0} />)}
+        </div>
+      </div>
+
+      {/* mesaj alanı */}
+      <div style={{
+        minHeight: 56, display: "flex", flexDirection: "column", alignItems: "center",
+        justifyContent: "center", textAlign: "center", gap: 4, padding: "4px 8px",
+      }}>
+        {bonusMsg && !betweenRounds && <div style={{ ...S.gold, fontWeight: 700, fontSize: 14 }}>{bonusMsg}</div>}
+        {result && (
+          <React.Fragment>
+            <div style={{
+              fontSize: 18, fontWeight: 700,
+              color: result.delta > 0 ? "#8fd694" : result.delta < 0 ? "#e08a80" : "#efe9d6",
+            }}>
+              {result.text}
+            </div>
+            {result.detail && <div style={{ fontSize: 13, opacity: 0.85, lineHeight: 1.4 }}>{result.detail}</div>}
+          </React.Fragment>
+        )}
+        {deciding && !result && (
+          <div style={{ fontSize: 13, opacity: 0.8, lineHeight: 1.5 }}>
+            Eliniz: <b style={S.gold}>{pBestNow ? HAND_NAMES[pBestNow.rank] : ""}</b>
+            {!bought && <React.Fragment><br />Değiştirmek için kartlara dokunun</React.Fragment>}
+          </div>
+        )}
+        {waitingOthers && (
+          <div style={{ fontSize: 13, opacity: 0.8 }}>Diğer oyuncular bekleniyor… kasa herkes oynayınca açılacak.</div>
+        )}
+        {spectating && (
+          <div style={{ fontSize: 13, opacity: 0.8 }}>El sürüyor — bir sonraki ele katılmak için elin bitmesini bekleyin.</div>
+        )}
+        {inRoom && betweenRounds && !result && (
+          <div style={{ fontSize: 13, opacity: 0.7 }}>Ante seçip Hazır'a basın. {iAmHost ? "Hazır olanlara eli siz dağıtacaksınız." : "Kurucu eli dağıtınca oyun başlar."}</div>
+        )}
+        {!inRoom && sPhase === "bet" && !result && (
+          <div style={{ fontSize: 13, opacity: 0.7 }}>Ante seçin ve el dağıtın. Bonus bahsi ante kadardır ve zorunludur.</div>
+        )}
+      </div>
+
+      {/* benim kartlarım */}
+      <div>
+        <div style={{ fontSize: 12, letterSpacing: 2, opacity: 0.7, marginBottom: 6 }}>
+          SİZ {pBestNow && myCards.length ? "— " + HAND_NAMES[pBestNow.rank] : ""}
+        </div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", minHeight: 90 }}>
+          {myCards.length === 0
+            ? [0, 1, 2, 3, 4].map((i) => <CardFace key={i} hidden />)
+            : myCards.map((c, i) => (
+              <CardFace key={i} card={c} selected={selected.includes(i)}
+                onClick={deciding && !bought ? () => (inRoom ? roomToggleCard(i) : setSelected((s) => s.includes(i) ? s.filter((x) => x !== i) : [...s, i])) : undefined} />
+            ))}
+        </div>
+      </div>
+
+      {/* aksiyonlar */}
+      <div style={{ marginTop: "auto", display: "flex", flexDirection: "column", gap: 10 }}>
+
+        {betweenRounds && broke && (
+          <button style={S.btn(true, false)} onClick={rebuy}>Çipler bitti — yeniden {fmt(START_CHIPS)} al</button>
+        )}
+
+        {/* eller arası: ante + hazır (oda) veya el dağıt (solo) */}
+        {betweenRounds && !broke && (
+          <React.Fragment>
+            <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
+              {ANTE_OPTIONS.map((a) => (
+                <button key={a}
+                  style={{ ...S.btn(ante === a, chips < a * 2 || (inRoom && iAmReady)), padding: "10px 0", flex: 1, fontSize: 14 }}
+                  disabled={chips < a * 2 || (inRoom && iAmReady)}
+                  onClick={() => setAnte(a)}>
+                  ${a}
+                </button>
+              ))}
+            </div>
+            {inRoom ? (
+              <React.Fragment>
+                <button style={S.btn(!iAmReady, chips < ante * 2)} disabled={chips < ante * 2} onClick={toggleReady}>
+                  {iAmReady ? "Hazır ✓ (vazgeç)" : "Hazır — ante $" + ante + " + bonus $" + ante}
+                </button>
+                {iAmHost && (
+                  <button style={S.btn(true, readyCount === 0)} disabled={readyCount === 0} onClick={dealRound}>
+                    El dağıt ({readyCount} hazır)
+                  </button>
+                )}
+              </React.Fragment>
+            ) : (
+              <button style={S.btn(true, chips < ante * 2)} disabled={chips < ante * 2} onClick={soloDeal}>
+                El dağıt — ante ${ante} + bonus ${ante}
+              </button>
+            )}
+          </React.Fragment>
+        )}
+
+        {/* karar aşaması */}
+        {deciding && (
+          <React.Fragment>
+            {!bought && (
+              <div style={{ display: "flex", gap: 8 }}>
+                <button style={{ ...S.btn(false, selected.length === 0 || chips < myAnte), flex: 1 }}
+                  disabled={selected.length === 0 || chips < myAnte}
+                  onClick={inRoom ? roomExchange : soloExchange}>
+                  Değiştir ({selected.length}) — ${myAnte}
+                </button>
+                <button style={{ ...S.btn(false, chips < myAnte), flex: 1 }}
+                  disabled={chips < myAnte}
+                  onClick={inRoom ? roomBuySixth : soloBuySixth}>
+                  6. kart al — ${myAnte}
+                </button>
+              </div>
+            )}
+            <div style={{ display: "flex", gap: 8 }}>
+              <button style={{ ...S.btn(false, false), flex: 1 }}
+                onClick={() => (inRoom ? roomAct("fold") : soloFinish("fold"))}>Pas</button>
+              <button style={{ ...S.btn(true, chips < myAnte * 2), flex: 2 }}
+                disabled={chips < myAnte * 2}
+                onClick={() => (inRoom ? roomAct("bet") : soloFinish("bet"))}>
+                Oyna — bet ${myAnte * 2}
+              </button>
+            </div>
+          </React.Fragment>
+        )}
+
+        {/* kurucu: geciken oyuncular */}
+        {inRoom && iAmHost && roundActive && myHand && myHand.status === "done" && (
+          <button style={{ ...S.btn(false, false), fontSize: 13 }} onClick={forceFoldStalled}>
+            Bekleyenleri pas say (takıldıysa)
+          </button>
+        )}
+      </div>
+
+      <div style={{ fontSize: 10.5, opacity: 0.45, textAlign: "center", lineHeight: 1.5 }}>
+        Sanal çiplerle oynanır, gerçek para kullanılmaz. Bonus: üçlü x8 · kent x30 · renk x60 · full x100 · kare x200 · SF x250 · RF x500
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<NovoPoker />);
+</script>
+</body>
+</html>
