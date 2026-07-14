@@ -24,9 +24,9 @@
 const DB_URL = "https://novo-p-8a838-default-rtdb.europe-west1.firebasedatabase.app";
 
 /* --- Süre ayarları (saniye) — istediğiniz gibi değiştirin --- */
-const READY_SECS = 20;   // ilk oyuncu Hazır dedikten sonra elin dağıtılmasına kalan süre
-const DECIDE_SECS = 45;  // kart değiştirme + oyna/pas kararı için süre
-const OFFER_SECS = 20;   // kasa açamadığında kart çektirme fırsatı süresi
+const READY_SECS = 10;   // ilk oyuncu Hazır dedikten sonra elin dağıtılmasına kalan süre
+const DECIDE_SECS = 15;  // kart değiştirme + oyna/pas kararı için süre
+const OFFER_SECS = 10;   // kasa açamadığında kart çektirme fırsatı süresi
 
 const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
@@ -259,6 +259,7 @@ function NovoPoker() {
   const [lobbyMsg, setLobbyMsg] = useState("");
   const [busy, setBusy] = useState(false);
   const [openTables, setOpenTables] = useState([]);
+  const [notifOn, setNotifOn] = useState(LS.get("notif") === true);
   const [clock, setClock] = useState(Date.now());
 
   /* solo mod durumu */
@@ -279,6 +280,7 @@ function NovoPoker() {
   const procRef = useRef(0);
   const resRef = useRef(0);
   const dealingRef = useRef(false);
+  const knownTablesRef = useRef(null);
 
   /* --- açılış --- */
   useEffect(() => {
@@ -469,6 +471,53 @@ function NovoPoker() {
     return () => { alive = false; clearInterval(t); };
   }, [room, pushMe, handleGame, runTimers]);
 
+  /* --- yeni masa bildirimi: site açık olduğu sürece arka planda izler --- */
+  useEffect(() => {
+    if (!dbOK() || !notifOn) return;
+    let alive = true;
+    const check = async () => {
+      const idx = await dbGet("lobby");
+      if (!alive) return;
+      const nowT = Date.now();
+      const fresh = idx
+        ? Object.entries(idx).filter(([, v]) => v.ts && nowT - v.ts < 40000).map(([c]) => c)
+        : [];
+      if (knownTablesRef.current === null) { knownTablesRef.current = new Set(fresh); return; }
+      for (const c of fresh) {
+        if (!knownTablesRef.current.has(c)) {
+          knownTablesRef.current.add(c);
+          if (c === room) continue; // kendi masamız
+          try {
+            if ("Notification" in window && Notification.permission === "granted" && document.visibilityState !== "visible") {
+              const n = new Notification("Novo Poker — yeni masa!", {
+                body: "Masa " + c + " kuruldu. Katılmak için tıklayın.",
+                tag: "novo-table-" + c,
+              });
+              n.onclick = () => { window.focus(); n.close(); };
+            }
+          } catch {}
+        }
+      }
+      // kapanan masaları listeden düş; aynı kod tekrar kurulursa yeniden bildirilsin
+      knownTablesRef.current = new Set([...knownTablesRef.current].filter((c) => fresh.includes(c)));
+    };
+    check();
+    const t = setInterval(check, 8000);
+    return () => { alive = false; clearInterval(t); };
+  }, [notifOn, room]);
+
+  const toggleNotif = async () => {
+    if (!("Notification" in window)) { setLobbyMsg("Bu tarayıcı bildirimleri desteklemiyor."); return; }
+    if (notifOn) { setNotifOn(false); LS.set("notif", false); return; }
+    let perm = Notification.permission;
+    if (perm === "default") { try { perm = await Notification.requestPermission(); } catch { perm = "denied"; } }
+    if (perm !== "granted") { setLobbyMsg("Bildirim izni verilmedi. Tarayıcının site ayarlarından izin verebilirsiniz."); return; }
+    setNotifOn(true); LS.set("notif", true);
+    try {
+      new Notification("Novo Poker", { body: "Bildirimler açık — yeni masa kurulunca haber vereceğiz." });
+    } catch {}
+  };
+
   /* --- isim / lobi --- */
   const submitName = () => {
     const n = nameInput.trim().slice(0, 16);
@@ -487,6 +536,7 @@ function NovoPoker() {
     setBusy(false);
     if (!ok) { setLobbyMsg("Bağlantı kurulamadı. Firebase adresini ve internetinizi kontrol edin."); return; }
     await dbPut("lobby/" + code, { n: 1, ts: Date.now() });
+    if (knownTablesRef.current) knownTablesRef.current.add(code);
     procRef.current = 0; resRef.current = 0; saveGuards(code);
     LS.set("room", code);
     setRoom(code); setResult(null); setScreen("table");
@@ -758,6 +808,14 @@ function NovoPoker() {
                   onClick={() => joinByCode(t.code)}>Katıl</button>
               </div>
             ))}
+            <button style={{ ...S.btn(false, false), padding: "8px 12px", fontSize: 13 }} onClick={toggleNotif}>
+              {notifOn ? "🔔 Yeni masa bildirimi açık — kapat" : "🔕 Yeni masa kurulunca bildirim al"}
+            </button>
+            {notifOn && (
+              <div style={{ fontSize: 11, opacity: 0.5, lineHeight: 1.5 }}>
+                Site bir sekmede açık kaldığı sürece, arka planda olsanız bile yeni masa bildirimi gelir.
+              </div>
+            )}
           </div>
         )}
 
