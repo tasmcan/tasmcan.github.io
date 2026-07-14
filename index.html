@@ -24,8 +24,8 @@
 const DB_URL = "https://novo-p-8a838-default-rtdb.europe-west1.firebasedatabase.app";
 
 /* --- Süre ayarları (saniye) — istediğiniz gibi değiştirin --- */
-const READY_SECS = 25;   // ilk oyuncu Hazır dedikten sonra elin dağıtılmasına kalan süre
-const DECIDE_SECS = 30;  // kart değiştirme + oyna/pas kararı için süre
+const READY_SECS = 20;   // ilk oyuncu Hazır dedikten sonra elin dağıtılmasına kalan süre
+const DECIDE_SECS = 45;  // kart değiştirme + oyna/pas kararı için süre
 const OFFER_SECS = 20;   // kasa açamadığında kart çektirme fırsatı süresi
 
 const { useState, useEffect, useMemo, useCallback, useRef } = React;
@@ -63,6 +63,9 @@ const MAX_SEATS = 4;
 const ONLINE_MS = 12000;
 const BONUS_PAY = { 3: 8, 4: 30, 5: 60, 6: 100, 7: 200, 8: 250, 9: 500 };
 const BET_PAY = { 0: 1, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 7, 7: 20, 8: 40, 9: 100 };
+const BONUS_AKQ = 5;            // As-Papaz-Kız (aynı takımdan A-K-Q) bonus çarpanı
+const BONUS_SAHTE_RENK = 2;     // Sahte Renk (5 kartın tamamı siyah veya tamamı kırmızı) çarpanı
+const BONUS_FIVE_PICTURE = 120; // Five Picture (5 kartın tamamı J/Q/K) çarpanı
 const HAND_NAMES = {
   0: "Yüksek Kart", 1: "Per", 2: "Döper", 3: "Üçlü", 4: "Kent",
   5: "Renk", 6: "Full House", 7: "Kare", 8: "Straight Flush", 9: "Royal Flush",
@@ -142,6 +145,26 @@ function swapHighest(dealer, card) {
   return nd;
 }
 
+/* Anında bonus: geçerli tüm bonuslar içinden en yüksek çarpan ödenir */
+function bonusFor(cards, ante) {
+  const cands = [];
+  const ev = evalFive(cards);
+  if (BONUS_PAY[ev.rank]) cands.push({ mult: BONUS_PAY[ev.rank], label: HAND_NAMES[ev.rank] });
+  // Five Picture: 5 kartın tamamı J/Q/K
+  if (cards.every((c) => c.r >= 11 && c.r <= 13)) cands.push({ mult: BONUS_FIVE_PICTURE, label: "Five Picture" });
+  // As-Papaz-Kız: aynı takımdan A, K, Q
+  for (let s = 0; s < 4; s++) {
+    const rs = cards.filter((c) => c.s === s).map((c) => c.r);
+    if (rs.includes(14) && rs.includes(13) && rs.includes(12)) { cands.push({ mult: BONUS_AKQ, label: "As-Papaz-Kız" }); break; }
+  }
+  // Sahte Renk: 5 kartın tamamı aynı renk (komple kırmızı veya komple siyah)
+  const isRed = (c) => c.s === 1 || c.s === 2;
+  if (cards.every(isRed) || cards.every((c) => !isRed(c))) cands.push({ mult: BONUS_SAHTE_RENK, label: "Sahte Renk" });
+  if (cands.length === 0) return null;
+  const best = cands.reduce((a, b) => (b.mult > a.mult ? b : a));
+  return { win: ante * best.mult, label: best.label, mult: best.mult };
+}
+
 const fmt = (n) => "$" + n.toLocaleString("en-US");
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const makeCode = () => Array.from({ length: 5 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join("");
@@ -165,6 +188,11 @@ function settleHand(hand, dealerCards) {
 }
 
 /* Ortak masa: kasanın son hali ve elin çözülüp çözülmediği */
+/* Kart çektirme hakkı: bet oynamış ve en az Döper yapmış oyuncu */
+function canBuy(h) {
+  return h.action === "bet" && bestHand(h.cards).rank >= 2;
+}
+
 function gameStatus(g, nowT) {
   if (!g || !g.hands) return { allDone: false, settled: false, finalDealer: null, offerOpen: false };
   const arr = Object.values(g.hands);
@@ -173,8 +201,10 @@ function gameStatus(g, nowT) {
   const qualified0 = dealerQualifies(evalFive(g.dealer), g.dealer);
   const swapped = g.dealerSwap && g.dealerReserve && g.dealerReserve.length > 0;
   const finalDealer = swapped ? swapHighest(g.dealer, g.dealerReserve[0]) : g.dealer;
-  const offerOpen = !qualified0 && !swapped && g.offer && nowT <= g.offer.until;
-  const settled = qualified0 || swapped || (g.offer && nowT > g.offer.until);
+  const eligible = arr.filter(canBuy);
+  const allDeclined = eligible.length === 0 || eligible.every((h) => h.noBuy);
+  const offerOpen = !qualified0 && !swapped && !allDeclined && g.offer && nowT <= g.offer.until;
+  const settled = qualified0 || swapped || allDeclined || (g.offer && nowT > g.offer.until);
   return { allDone, settled, finalDealer, offerOpen, qualified0, swapped };
 }
 
@@ -320,11 +350,10 @@ function NovoPoker() {
       procRef.current = g.round; saveGuards(code);
       const a = myHand.ante || 50;
       let c = meRef.current.chips - a * 2;
-      const ev = evalFive(myHand.cards);
-      if (BONUS_PAY[ev.rank]) {
-        const w = a * BONUS_PAY[ev.rank];
-        c += w;
-        setBonusMsg("Bonus! " + HAND_NAMES[ev.rank] + " — " + fmt(w) + " kazandınız (x" + BONUS_PAY[ev.rank] + ")");
+      const b = bonusFor(myHand.cards, a);
+      if (b) {
+        c += b.win;
+        setBonusMsg("Bonus! " + b.label + " — " + fmt(b.win) + " kazandınız (x" + b.mult + ")");
       } else setBonusMsg(null);
       setChips(c);
       persistLocal(c, { hands: meRef.current.hands, wins: meRef.current.wins });
@@ -336,7 +365,8 @@ function NovoPoker() {
     if (st.allDone && st.settled && g.round > resRef.current) {
       resRef.current = g.round; saveGuards(code);
       if (myHand) {
-        const r = settleHand(myHand, st.finalDealer);
+        const myDealer = (g.dealerSwap && g.dealerSwap.by === pid) ? st.finalDealer : g.dealer;
+        const r = settleHand(myHand, myDealer);
         const swapCost = (g.dealerSwap && g.dealerSwap.by === pid) ? (myHand.ante || 50) : 0;
         const newChips = meRef.current.chips + r.delta - swapCost;
         const won = r.delta > 0;
@@ -395,7 +425,7 @@ function NovoPoker() {
         return;
       }
       // 2) kasa açamadı: kart çektirme penceresini başlat
-      if (st.allDone && !st.qualified0 && !st.swapped && !g.offer) {
+      if (st.allDone && !st.settled && !g.offer) {
         await dbPatch("rooms/" + code + "/game/offer", { until: nowT + OFFER_SECS * 1000 });
         return;
       }
@@ -538,9 +568,14 @@ function NovoPoker() {
   };
 
   const buyDealerCard = async () => {
-    if (!g || g.dealerSwap || !myHand || myHand.action !== "bet") return;
+    if (!g || g.dealerSwap || !myHand || !canBuy(myHand) || myHand.noBuy) return;
     if (chips < (myHand.ante || 50)) return;
     await dbPut("rooms/" + room + "/game/dealerSwap", { by: pid, ts: Date.now() });
+  };
+
+  const declineBuy = async () => {
+    if (!g || !myHand || myHand.action !== "bet") return;
+    await dbPatch("rooms/" + room + "/game/hands/" + pid, { noBuy: true });
   };
 
   /* ================= SOLO MOD ================= */
@@ -554,11 +589,10 @@ function NovoPoker() {
     setSDeck(d); setSPlayer(p); setSDealer(k); setSSwapped(false);
     setSelected([]); setSBought(false); setResult(null);
     let c = chips - cost;
-    const ev = evalFive(p);
-    if (BONUS_PAY[ev.rank]) {
-      const w = ante * BONUS_PAY[ev.rank];
-      c += w;
-      setBonusMsg("Bonus! " + HAND_NAMES[ev.rank] + " — " + fmt(w) + " kazandınız (x" + BONUS_PAY[ev.rank] + ")");
+    const b = bonusFor(p, ante);
+    if (b) {
+      c += b.win;
+      setBonusMsg("Bonus! " + b.label + " — " + fmt(b.win) + " kazandınız (x" + b.mult + ")");
     } else setBonusMsg(null);
     setChips(c); persistLocal(c, stats);
     setSPhase("decide");
@@ -595,7 +629,7 @@ function NovoPoker() {
   const soloFinish = (action) => {
     if (action === "fold") { soloSettle(sDealer, "fold", 0); return; }
     const qualified = dealerQualifies(evalFive(sDealer), sDealer);
-    if (!qualified) { setSPhase("offer"); return; }
+    if (!qualified && bestHand(sPlayer).rank >= 2) { setSPhase("offer"); return; }
     soloSettle(sDealer, "bet", 0);
   };
 
@@ -751,7 +785,7 @@ function NovoPoker() {
   const swappedShown = inRoom ? (st.allDone && st.swapped) : sSwapped;
   const broke = chips < ANTE_OPTIONS[0] * 2 && betweenRounds;
   const canBuyDealer = inRoom
-    ? (offerPhase && myHand && myHand.action === "bet" && !(g && g.dealerSwap) && chips >= myAnte)
+    ? (offerPhase && myHand && canBuy(myHand) && !myHand.noBuy && !(g && g.dealerSwap) && chips >= myAnte)
     : (sPhase === "offer" && chips >= ante && sDeck.length > 0);
 
   const otherEntries = Object.entries(players)
@@ -791,7 +825,8 @@ function NovoPoker() {
             let statusTxt = "";
             if (h) {
               if (st.allDone && st.settled) {
-                statusTxt = settleHand(h, st.finalDealer).text;
+                const hDealer = (g.dealerSwap && g.dealerSwap.by === id) ? st.finalDealer : g.dealer;
+                statusTxt = settleHand(h, hDealer).text;
                 if (g.dealerSwap && g.dealerSwap.by === id) statusTxt += " (kart çektirdi)";
               }
               else if (st.allDone) statusTxt = "kasa aşaması…";
@@ -826,7 +861,7 @@ function NovoPoker() {
       <div style={{ marginTop: 2 }}>
         <div style={{ fontSize: 12, letterSpacing: 2, opacity: 0.7, marginBottom: 6 }}>
           KASA {showDealer && dEvShow
-            ? "— " + HAND_NAMES[dEvShow.rank] + (dealerQualifies(dEvShow, dealerCards) ? "" : " (açar yok)") + (swappedShown ? " · kart çekti" : "")
+            ? "— " + HAND_NAMES[dEvShow.rank] + (dealerQualifies(dEvShow, dealerCards) ? "" : " (açar yok)") + (swappedShown ? " · kart çekti (yalnız çektiren için)" : "")
             : (roundActive || (!inRoom && sPhase === "decide")) ? "— herkes oynayınca açılır" : ""}
         </div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -862,8 +897,9 @@ function NovoPoker() {
         )}
         {offerPhase && (
           <div style={{ fontSize: 13, opacity: 0.9, lineHeight: 1.6 }}>
-            <b style={{ color: "#e0b05a" }}>Kasa açamadı!</b> Ücret karşılığı kasaya kart çektirilebilir.
+            <b style={{ color: "#e0b05a" }}>Kasa açamadı!</b> Ücret karşılığı kasaya kart çektirilebilir (en az Döper ile).
             {inRoom && g && g.offer && <React.Fragment> · <span style={S.timer}>{secsLeft(g.offer.until)}s</span></React.Fragment>}
+            {inRoom && myHand && myHand.action === "bet" && !canBuy(myHand) && <React.Fragment><br /><span style={{ opacity: 0.7 }}>Eliniz Döper altı — çektiremezsiniz, ante ödemeniz güvende.</span></React.Fragment>}
             {inRoom && g && g.dealerSwap && <React.Fragment><br />Kart çektirildi, sonuç hesaplanıyor…</React.Fragment>}
           </div>
         )}
@@ -966,15 +1002,20 @@ function NovoPoker() {
             Kasaya kart çektir — ${myAnte}
           </button>
         )}
+        {inRoom && offerPhase && myHand && myHand.action === "bet" && canBuy(myHand) && !myHand.noBuy && !(g && g.dealerSwap) && (
+          <button style={S.btn(false, false)} onClick={declineBuy}>
+            Pas — çektirmeden geç
+          </button>
+        )}
         {!inRoom && sPhase === "offer" && (
           <button style={S.btn(false, false)} onClick={() => soloSettle(sDealer, "bet", 0)}>
-            Çektirme — sonucu gör
+            Pas — çektirmeden geç
           </button>
         )}
       </div>
 
       <div style={{ fontSize: 10.5, opacity: 0.45, textAlign: "center", lineHeight: 1.5 }}>
-        Sanal çiplerle oynanır, gerçek para kullanılmaz. Bonus: üçlü x8 · kent x30 · renk x60 · full x100 · kare x200 · SF x250 · RF x500
+        Sanal çip. Bonus: sahte renk x2 · AKQ x5 · üçlü x8 · kent x30 · renk x60 · full x100 · five picture x120 · kare x200 · SF x250 · RF x500
       </div>
     </div>
   );
