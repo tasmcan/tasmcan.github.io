@@ -24,9 +24,9 @@
 const DB_URL = "https://novo-p-8a838-default-rtdb.europe-west1.firebasedatabase.app";
 
 /* --- Süre ayarları (saniye) — istediğiniz gibi değiştirin --- */
-const READY_SECS = 10;   // ilk oyuncu Hazır dedikten sonra elin dağıtılmasına kalan süre
-const DECIDE_SECS = 15;  // kart değiştirme + oyna/pas kararı için süre
-const OFFER_SECS = 10;   // kasa açamadığında kart çektirme fırsatı süresi
+const READY_SECS = 20;   // ilk oyuncu Hazır dedikten sonra elin dağıtılmasına kalan süre
+const DECIDE_SECS = 45;  // kart değiştirme + oyna/pas kararı için süre
+const OFFER_SECS = 20;   // kasa açamadığında kart çektirme fırsatı süresi
 
 const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
@@ -53,6 +53,22 @@ function getPid() {
   let pid = LS.get("pid");
   if (!pid) { pid = "p" + Math.random().toString(36).slice(2, 10); LS.set("pid", pid); }
   return pid;
+}
+
+/* Bildirim gösterimi: mobilde service worker şart, masaüstünde doğrudan kurucu çalışır */
+async function showNotif(title, body, tag) {
+  try {
+    if ("serviceWorker" in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && reg.showNotification) { await reg.showNotification(title, { body, tag }); return true; }
+    }
+  } catch {}
+  try {
+    const n = new Notification(title, { body, tag });
+    n.onclick = () => { try { window.focus(); n.close(); } catch {} };
+    return true;
+  } catch {}
+  return false;
 }
 
 const SUITS = ["♠", "♥", "♦", "♣"];
@@ -306,6 +322,14 @@ function NovoPoker() {
     return () => clearInterval(t);
   }, []);
 
+  /* --- service worker kaydı (mobil bildirimler için gerekli) --- */
+  useEffect(() => {
+    if ("serviceWorker" in navigator) {
+      try { navigator.serviceWorker.register("sw.js").catch(() => {}); } catch {}
+    }
+  }, []);
+  const [notifMsg, setNotifMsg] = useState("");
+
   const persistLocal = useCallback((c, st, last) => {
     LS.set("profile", { name: meRef.current.name, chips: c, hands: st.hands, wins: st.wins, last: last !== undefined ? last : meRef.current.last });
   }, []);
@@ -487,15 +511,9 @@ function NovoPoker() {
         if (!knownTablesRef.current.has(c)) {
           knownTablesRef.current.add(c);
           if (c === room) continue; // kendi masamız
-          try {
-            if ("Notification" in window && Notification.permission === "granted" && document.visibilityState !== "visible") {
-              const n = new Notification("Novo Poker — yeni masa!", {
-                body: "Masa " + c + " kuruldu. Katılmak için tıklayın.",
-                tag: "novo-table-" + c,
-              });
-              n.onclick = () => { window.focus(); n.close(); };
-            }
-          } catch {}
+          if ("Notification" in window && Notification.permission === "granted" && document.visibilityState !== "visible") {
+            showNotif("Novo Poker — yeni masa!", "Masa " + c + " kuruldu. Katılmak için tıklayın.", "novo-table-" + c);
+          }
         }
       }
       // kapanan masaları listeden düş; aynı kod tekrar kurulursa yeniden bildirilsin
@@ -507,15 +525,25 @@ function NovoPoker() {
   }, [notifOn, room]);
 
   const toggleNotif = async () => {
-    if (!("Notification" in window)) { setLobbyMsg("Bu tarayıcı bildirimleri desteklemiyor."); return; }
-    if (notifOn) { setNotifOn(false); LS.set("notif", false); return; }
+    setNotifMsg("");
+    if (notifOn) { setNotifOn(false); LS.set("notif", false); setNotifMsg("Bildirimler kapatıldı."); return; }
+    if (!("Notification" in window)) {
+      setNotifMsg("Bu tarayıcı bildirimi desteklemiyor. iPhone kullanıyorsanız: Safari'de Paylaş → 'Ana Ekrana Ekle' deyip oyunu oradan açın, buton orada çalışır.");
+      return;
+    }
     let perm = Notification.permission;
-    if (perm === "default") { try { perm = await Notification.requestPermission(); } catch { perm = "denied"; } }
-    if (perm !== "granted") { setLobbyMsg("Bildirim izni verilmedi. Tarayıcının site ayarlarından izin verebilirsiniz."); return; }
+    if (perm === "default") {
+      setNotifMsg("İzin isteniyor — tarayıcının sorusunu onaylayın…");
+      try { perm = await Notification.requestPermission(); } catch { perm = "denied"; }
+    }
+    if (perm !== "granted") {
+      setNotifMsg("İzin verilmedi. Adres çubuğundaki kilit simgesi → Bildirimler'den izin verip tekrar deneyin.");
+      return;
+    }
+    try { if ("serviceWorker" in navigator) await navigator.serviceWorker.register("sw.js"); } catch {}
     setNotifOn(true); LS.set("notif", true);
-    try {
-      new Notification("Novo Poker", { body: "Bildirimler açık — yeni masa kurulunca haber vereceğiz." });
-    } catch {}
+    const shown = await showNotif("Novo Poker", "Bildirimler açık — yeni masa kurulunca haber vereceğiz.", "novo-hello");
+    setNotifMsg(shown ? "Bildirimler açıldı ✓" : "Açıldı, ancak bu cihaz bildirim gösteremedi — sayfayı yenileyip tekrar deneyin.");
   };
 
   /* --- isim / lobi --- */
@@ -811,6 +839,9 @@ function NovoPoker() {
             <button style={{ ...S.btn(false, false), padding: "8px 12px", fontSize: 13 }} onClick={toggleNotif}>
               {notifOn ? "🔔 Yeni masa bildirimi açık — kapat" : "🔕 Yeni masa kurulunca bildirim al"}
             </button>
+            {notifMsg && (
+              <div style={{ fontSize: 11.5, color: "#e0b05a", lineHeight: 1.5 }}>{notifMsg}</div>
+            )}
             {notifOn && (
               <div style={{ fontSize: 11, opacity: 0.5, lineHeight: 1.5 }}>
                 Site bir sekmede açık kaldığı sürece, arka planda olsanız bile yeni masa bildirimi gelir.
