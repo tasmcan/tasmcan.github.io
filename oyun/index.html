@@ -74,7 +74,9 @@ input::placeholder{color:#a9c9b4;opacity:1}
 .row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
 .note{font-size:15px;color:#cfe8d6}
 .note:empty{display:none}
-#leg{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:15px}
+#leg{display:grid;gap:2px;font-size:15px}
+#leg div{display:flex;flex-wrap:wrap;gap:0 12px}
+#leg b{width:54px}
 #leg i{display:inline-block;width:13px;height:13px;border-radius:50%;margin-right:6px;vertical-align:-1px}
 .chk{display:flex;align-items:center;gap:10px;min-height:44px;font-size:16px}
 .chk input{width:24px;height:24px;min-height:0;accent-color:var(--red);margin:0}
@@ -86,12 +88,12 @@ ol li.me{background:var(--sun);color:#2a1e00}
 </style>
 <section id="start" class="panel"><div>
  <h1>Böcek Avı</h1>
- <p>Böcekler odana saklandı. Büyüteci gezdir, cırlamayı dinle, görünce dokunup ağ at.</p>
+ <p>Yerde gölgeleri, havada parıltıyı ara. Büyüteç böceği açığa çıkarır, dokununca ağ atarsın. Arıya dokunma!</p>
  <div id="leg"></div>
  <div class="row"><button id="bSolo">Tek başına</button><button id="bMake" class="main">Oda kur</button></div>
  <div class="row"><input id="iCode" type="text" maxlength="5" placeholder="Oda kodu" aria-label="Oda kodu" autocomplete="off" autocapitalize="characters" spellcheck="false"><button id="bJoin">Odaya katıl</button></div>
  <input id="iName" type="text" maxlength="14" placeholder="Adın (yarış için)" aria-label="Adın" autocomplete="off">
- <label class="chk"><input id="iVirt" type="checkbox">Kamera yerine sanal odada oyna</label>
+ <div class="row"><label class="chk"><input id="iSit" type="checkbox">Oturuyorum</label><label class="chk"><input id="iVirt" type="checkbox">Sanal oda</label></div>
  <p id="note" class="note" role="status"></p>
 </div></section>
 <section id="lobby" class="panel" hidden><div>
@@ -118,13 +120,13 @@ if (!window.THREE) { $('note').textContent = '3D kütüphanesi yüklenemedi. Ba�
 /* ---------- Ayarlar: oyunu buradan dengeleyebilirsin ---------- */
 const DB_URL = 'https://novo-p-8a838-default-rtdb.europe-west1.firebasedatabase.app'; // odalar: arRooms/KOD
 const CFG = { sure: 75, ilkBocek: 7, yeniBocek: 2, omur: 26, buyutec: 9, yakala: 6.5, fov: 70, kisi: 6 }; // açılar derece
-const KIND = {
-  ugur:  { ad: 'Uğur böceği', c: '#f0503c', r: .2, puan: 10, iz: .16 },
-  ates:  { ad: 'Ateş böceği', c: '#ffcf3a', r: .17, puan: 25, iz: .1 },
-  altin: { ad: 'Altın böcek', c: '#d99a1c', r: .23, puan: 50, iz: .05 },
-  ari:   { ad: 'Eşek arısı, vurma', c: '#fff', r: .2, puan: -15, iz: .16 }
+const KIND = { // ucar: havada dolaşır, yoksa yerde yürür
+  ugur:  { ad: 'Uğur böceği', c: '#f0503c', r: .17, puan: 10 },
+  altin: { ad: 'Altın böcek', c: '#e0a01e', r: .2, puan: 50 },
+  ates:  { ad: 'Ateş böceği', c: '#ffe14d', r: .15, puan: 25, ucar: true },
+  ari:   { ad: 'Eşek arısı', c: '#fff', r: .16, puan: -15, ucar: true }
 };
-$('leg').innerHTML = Object.values(KIND).map(k => `<span><i style="background:${k.c}"></i>${k.ad} ${k.puan < 0 ? '−' + -k.puan : k.puan}</span>`).join('');
+for (const [t, u] of [['Yerde', false], ['Havada', true]]) $('leg').insertAdjacentHTML('beforeend', `<div><b>${t}</b>` + Object.values(KIND).filter(k => !!k.ucar === u).map(k => `<span><i style="background:${k.c}"></i>${k.ad} ${k.puan < 0 ? '−' + -k.puan : k.puan}</span>`).join('') + '</div>');
 
 /* ---------- Sahne ---------- */
 const V = (x, y, z) => new THREE.Vector3(x, y, z), rad0 = Math.PI / 180;
@@ -178,44 +180,63 @@ const room = new THREE.Group(); scene.add(room);
 
 
 
-/* ---------- Böcek modelleri: +y baş, +z oyuncuya bakan sırt ---------- */
-const G = { ball: new THREE.SphereGeometry(1, 24, 16), leg: new THREE.CylinderGeometry(.045, .03, .7, 6), cone: new THREE.ConeGeometry(.1, .5, 10), ring: new THREE.TorusGeometry(1, .13, 8, 28), drop: new THREE.SphereGeometry(.035, 8, 6), disc: new THREE.CircleGeometry(1, 28) };
-G.leg.translate(0, .35, 0);
+/* ---------- Böcek modelleri: +y baş, +z sırt ---------- */
+if (renderer) { // parlak kabuklar için küçük stüdyo ışığı yansıması
+  const st = new THREE.Scene(), p = (c, x, y, z, w, h) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: c, side: THREE.DoubleSide })); m.position.set(x, y, z); m.lookAt(0, 0, 0); st.add(m); };
+  st.background = new THREE.Color(0x59636a); p(0xffffff, 0, 5, 0, 5, 3); p(0xfff0d0, 5, 2, 2, 2, 4); p(0xbfdcff, -5, 2, -1, 2, 4); p(0x4a3a2c, 0, -5, 0, 12, 12);
+  const g = new THREE.PMREMGenerator(renderer); scene.environment = g.fromScene(st, .03).texture; g.dispose();
+}
+const blob = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 2, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.45, 'rgba(255,255,255,.7)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
+const G = { ball: new THREE.SphereGeometry(1, 28, 18), leg: new THREE.CylinderGeometry(.03, .045, 1, 6), cone: new THREE.ConeGeometry(.1, .5, 10), ring: new THREE.TorusGeometry(1, .13, 8, 28), drop: new THREE.SphereGeometry(.02, 8, 6), plane: new THREE.PlaneGeometry(2, 2), disc: new THREE.CircleGeometry(1, 24) };
+G.leg.translate(0, .5, 0);
 function makeBug(kind) {
-  const g = new THREE.Group(), mats = [], legs = [], wings = [];
-  const mat = (c, o = {}) => { const { max = 1, basic, ...p } = o; const m = new THREE[basic ? 'MeshBasicMaterial' : 'MeshPhongMaterial']({ color: c, transparent: true, ...(basic ? {} : { shininess: 70, emissive: new THREE.Color(c).multiplyScalar(.22) }), ...p }); m.userData.max = max; mats.push(m); return m; };
-  const put = (geo, m, x, y, z, sx = 1, sy = sx, sz = sx, par = g) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.scale.set(sx, sy, sz); par.add(o); return o; };
-  const dark = mat(0x1d1718), white = mat(0xffffff, { basic: 1 });
-  for (const s of [-1, 1]) for (let i = 0; i < 3; i++) { const l = put(G.leg, dark, s * .5, .45 - i * .42, 0, 1.3); l.userData = { b: -s * (1.15 + (i - 1) * .4), k: s * (i % 2 ? 1 : -1) }; legs.push(l); }
-  const antenna = (y, len) => { for (const s of [-1, 1]) { const a = put(G.leg, dark, s * .12, y, .1, .7, len, .7); a.rotation.z = -s * .5; } };
-  const eyes = (x, y, z, r) => { for (const s of [-1, 1]) { put(G.ball, white, s * x, y, z, r); put(G.ball, dark, s * x, y + r * .45, z + r * .55, r * .55); } };
-  if (kind === 'ugur') {
-    put(G.ball, dark, 0, .78, .05, .46, .4, .34); eyes(.24, .98, .24, .15); antenna(1, .75);
-    put(G.ball, mat(0xf0402c), 0, 0, 0, .86, .92, .52); put(G.ball, dark, 0, -.05, .04, .045, .9, .505);
-    for (const [x, y, r] of [[.4, .35, .16], [.48, -.2, .18], [.2, -.55, .14]]) for (const s of [-1, 1]) { const n = Math.sqrt(1 - (x / .86) ** 2 - (y / .92) ** 2) * .52; put(G.ball, dark, s * x, y, n - .04, r, r, .07); }
-  } else if (kind === 'ates') {
-    put(G.disc, mat(0xfff27a, { basic: 1, max: .4, blending: THREE.AdditiveBlending, depthWrite: false }), 0, -.6, -.1, 1.1);
-    put(G.ball, mat(0xe8632f), 0, .72, .05, .42, .3, .3); eyes(.2, .92, .2, .13); antenna(.95, .8);
-    put(G.ball, mat(0x3a2a2c), 0, .05, 0, .5, .72, .38); put(G.ball, mat(0xffef5a, { basic: 1 }), 0, -.62, 0, .42, .48, .36);
-  } else if (kind === 'altin') {
-    const gold = mat(0xe0a01e, { shininess: 140, specular: 0xfff0b0 }), g2 = mat(0xb87412, { shininess: 140, specular: 0xfff0b0 });
-    put(G.ball, gold, 0, -.15, 0, .78, .9, .52); put(G.ball, dark, 0, -.25, .03, .035, .8, .505);
-    put(G.ball, g2, 0, .62, .04, .6, .36, .42); put(G.ball, g2, 0, .95, .02, .34, .24, .28); eyes(.28, .98, .16, .12); put(G.cone, gold, 0, 1.3, .12, 1.4, 1.3, 1.4);
-  } else {
-    const y1 = mat(0xffc400), w = mat(0xe9f6ff, { max: .6, side: THREE.DoubleSide, depthWrite: false });
-    put(G.ball, y1, 0, -.5, 0, .44, .72, .38); for (const [y, r] of [[-.2, .42], [-.52, .43], [-.84, .34]]) { const t = put(G.ring, dark, 0, y, 0, r, r * .87, r); t.rotation.x = Math.PI / 2; }
-    const st = put(G.cone, dark, 0, -1.3, 0, .9); st.rotation.z = Math.PI;
-    put(G.ball, dark, 0, .25, 0, .36, .38, .34); put(G.ball, y1, 0, .75, .04, .36, .3, .3); eyes(.2, .86, .22, .14); antenna(.95, .7);
-    for (const s of [-1, 1]) { const p = new THREE.Group(); p.position.set(s * .15, .3, .32); g.add(p); put(G.disc, w, s * .55, -.1, 0, .6, .26, 1, p); p.userData.s = s; wings.push(p); }
+  const g = new THREE.Group(), body = new THREE.Group(), mats = [], legs = [], wings = []; let glow = null; g.add(body);
+  const std = (c, rough = .25, metal = 0) => { const m = new THREE.MeshStandardMaterial({ color: c, roughness: rough, metalness: metal }); m.userData.max = 1; mats.push(m); return m; };
+  const put = (geo, m, x, y, z, sx = 1, sy = sx, sz = sx, par = body) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.scale.set(sx, sy, sz); par.add(o); return o; };
+  const dark = std(0x171314, .3), white = std(0xffffff, .15);
+  const fly = KIND[kind].ucar;
+  for (const s of [-1, 1]) for (let i = 0; i < 3; i++) { // iki eklemli bacaklar
+    const l = new THREE.Group(); l.rotation.order = 'ZXY'; l.position.set(s * .42, .42 - i * .4, -.05); body.add(l);
+    const a = fly ? -.5 : .5, b = fly ? -1.5 : -1; put(G.leg, dark, 0, 0, 0, 1.2, .55, 1.2, l).rotation.x = a;
+    put(G.leg, dark, 0, .55 * Math.cos(a), .55 * Math.sin(a), 1, fly ? .4 : .78, 1, l).rotation.x = b;
+    l.userData = { b: -s * (1.2 + (i - 1) * .5), k: s * (i % 2 ? 1 : -1) }; l.rotation.z = l.userData.b; legs.push(l);
   }
-  return { g, mats, legs, wings };
+  const antenna = (y, z, len) => { for (const s of [-1, 1]) { const a = put(G.leg, dark, s * .12, y, z, .6, len, .6); a.rotation.set(.35, 0, -s * .5); put(G.ball, dark, s * (.12 + len * .46), y + len * .83, z + len * .32, .045); } };
+  const eyes = (x, y, z, r) => { for (const s of [-1, 1]) { put(G.ball, white, s * x, y, z, r); put(G.ball, dark, s * x * 1.05, y + r * .5, z + r * .5, r * .6); put(G.ball, white, s * x * 1.05 + r * .15, y + r * .85, z + r * .95, r * .16); } };
+  const wing = (w, h, y, z, op) => { const m = std(0xdff2ff, .1); m.side = THREE.DoubleSide; m.userData.max = op; m.userData.glass = true; for (const s of [-1, 1]) for (const [k, dy] of [[1, 0], [.72, -.28]]) { const p = new THREE.Group(); p.position.set(s * .12, y + dy, z); p.rotation.z = -s * .25; body.add(p); put(G.disc, m, s * w * k, -.1, 0, w * k, h * k, 1, p); p.userData.s = s; wings.push(p); } };
+  if (kind === 'ugur') {
+    put(G.ball, dark, 0, .74, .04, .46, .38, .34); for (const s of [-1, 1]) put(G.ball, white, s * .3, .78, .2, .13, .1, .08); eyes(.22, .96, .2, .14); antenna(1, .15, .5);
+    const red = std(0xd8200f, .16); for (const s of [-1, 1]) { const e = put(G.ball, red, s * .03, 0, 0, .84, .92, .62); e.rotation.z = -s * .03; }
+    put(G.ball, dark, 0, -.02, .02, .03, .9, .625); put(G.ball, dark, 0, 0, -.1, .8, .88, .35);
+    for (const [x, y, q] of [[.4, .36, .15], [.5, -.18, .17], [.22, -.56, .13]]) for (const s of [-1, 1]) { const n = V(x / .84 ** 2, y / .92 ** 2, 0), z = Math.sqrt(1 - (x / .84) ** 2 - (y / .92) ** 2) * .62; n.z = z / .62 ** 2; n.x *= s; const o = put(G.ball, dark, s * x, y, z, q, q, .035); o.quaternion.setFromUnitVectors(V(0, 0, 1), n.normalize()); }
+  } else if (kind === 'ates') {
+    put(G.ball, std(0xd9531f, .3), 0, .68, .04, .36, .26, .26); eyes(.18, .86, .14, .13); antenna(.92, .1, .55); put(G.ball, std(0x35242a, .3), 0, .12, 0, .4, .6, .34);
+    const tail = std(0xfff06a, .4); tail.emissive = new THREE.Color(0xffd800); tail.userData.tail = true; put(G.ball, tail, 0, -.55, -.02, .37, .46, .33); wing(.5, .22, .3, .3, .55);
+  } else if (kind === 'altin') {
+    const gold = std(0xffb92e, .18, .9), g2 = std(0xd98a14, .2, .9);
+    for (const s of [-1, 1]) put(G.ball, gold, s * .035, -.15, 0, .76, .9, .6); put(G.ball, dark, 0, -.17, .02, .03, .87, .605); put(G.ball, dark, 0, -.1, -.12, .72, .86, .35);
+    put(G.ball, g2, 0, .6, .03, .6, .36, .46); put(G.ball, g2, 0, .95, 0, .32, .24, .26); eyes(.27, .98, .1, .1); const h = put(G.cone, gold, 0, 1.28, .2, 1.4, 1.6, 1.4); h.rotation.x = .45; put(G.cone, gold, 0, .85, .48, .9, .8, .9).rotation.x = .8;
+  } else {
+    const yel = std(0xffc200, .3), ab = new THREE.Group(); ab.position.set(0, -.15, -.05); ab.rotation.x = .45; body.add(ab); // aşağı sarkan karın
+    put(G.ball, yel, 0, -.5, 0, .38, .72, .36, ab); for (const [y, q] of [[-.2, .36], [-.5, .37], [-.8, .31]]) put(G.ring, dark, 0, y, 0, q, q * .95, q, ab).rotation.x = Math.PI / 2; put(G.cone, dark, 0, -1.3, 0, .8, .9, .8, ab).rotation.z = Math.PI;
+    put(G.ball, dark, 0, .2, 0, .34, .4, .34); put(G.ball, yel, 0, .68, .03, .34, .28, .28); eyes(.2, .8, .12, .15); for (const s of [-1, 1]) put(G.ball, dark, s * .2, .9, .27, .14, .035, .03).rotation.z = -s * .5; antenna(.88, .1, .45); wing(.62, .24, .35, .34, .5);
+  }
+  if (kind === 'ates' || kind === 'altin') { glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: blob, color: kind === 'ates' ? 0xffe65a : 0xfff3c0, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })); glow.position.set(0, kind === 'ates' ? -.55 : .1, kind === 'ates' ? 0 : .6); g.add(glow); }
+  const sh = new THREE.Mesh(G.plane, new THREE.MeshBasicMaterial({ map: blob, color: 0, transparent: true, depthWrite: false })); sh.rotation.x = -Math.PI / 2; sh.renderOrder = -1;
+  return { g, body, mats, legs, wings, glow, sh, gait: 0 };
 }
 function dressBug(b, t, show) {
-  const k = KIND[b.kind];
-  for (const l of b.legs) l.rotation.z = l.userData.b + Math.sin(t * 13) * .22 * l.userData.k;
-  for (const w of b.wings) w.rotation.z = -w.userData.s * (.5 + Math.sin(t * 40) * .18);
-  const a = k.iz + (1 - k.iz) * show; // büyüteç dışında neredeyse görünmez
-  for (const m of b.mats) m.opacity = a * m.userData.max;
+  const fly = KIND[b.kind].ucar;
+  for (const l of b.legs) l.rotation.z = l.userData.b + (fly ? Math.sin(t * 5) * .05 : Math.sin(b.gait) * .3) * l.userData.k;
+  for (const w of b.wings) w.rotation.y = -w.userData.s * (.35 + Math.sin(t * 55) * .7);
+  const a = b.kind === 'ari' ? 1 : show; // arı hep görünür, ötekileri büyüteç açığa çıkarır
+  b.body.visible = a > .02;
+  for (const m of b.mats) { const o = a * m.userData.max, tr = o < .98; if (m.transparent !== tr) { m.transparent = tr; m.needsUpdate = true; } m.opacity = o; m.depthWrite = !m.userData.glass; if (m.userData.tail) m.emissiveIntensity = .5 + .5 * Math.sin(t * 3); }
+  if (b.glow) {
+    if (b.kind === 'ates') { const p = Math.max(0, Math.sin(t * 3)) ** 2; b.glow.material.opacity = .15 + .75 * p; b.glow.scale.setScalar(1.6 + p * 1.5); }
+    else { const p = Math.max(0, 1 - Math.abs((t % 2.6) - .25) * 4); b.glow.material.opacity = p; b.glow.scale.setScalar(.2 + p * 1.1); } // altının anlık parıltısı
+  }
+  b.sh.material.opacity = (fly ? .2 : .3 + .3 * a) * (b.s ?? 1);
 }
 
 /* ---------- Ortak böcek planı: aynı tohum, herkeste aynı böcek ---------- */
@@ -225,11 +246,11 @@ const plan = seed => Array.from({ length: COUNT }, (_, i) => {
   const r = rng(seed + i * 7919 | 0), x = r();
   return { i, kind: i < 3 ? 'ugur' : x < .15 ? 'ari' : x < .36 ? 'ates' : x < .45 ? 'altin' : 'ugur', t0: i < CFG.ilkBocek ? 0 : (i - CFG.ilkBocek + 1) * CFG.yeniBocek, len: 7 + r() * 4, ph: r() * 6, seed };
 });
-function spot(p, hop) { // her birkaç saniyede başka yere kaçar
-  const r = rng(p.seed + p.i * 7919 + (hop + 1) * 104729 | 0), yaw = p.i < 3 && !hop ? (p.i - 1) * .55 + (r() - .5) * .2 : r() * Math.PI * 2;
-  return { yaw, el: -.5 + r() * .95 };
+function spot(p, hop) { // her birkaç saniyede başka yere geçer; x, z metre
+  const r = rng(p.seed + p.i * 7919 + (hop + 1) * 104729 | 0), first = p.i < 3 && !hop;
+  const yaw = first ? (p.i - 1) * .5 + (r() - .5) * .2 : r() * Math.PI * 2, d = (first ? 1.9 : 1.6) + r() * (first ? .6 : 1.7);
+  return { x: -Math.sin(yaw) * d, z: -Math.cos(yaw) * d, h: .9 + r() * 1.15 };
 }
-
 /* ---------- Durum ---------- */
 let mode = 'menu', ar = false, sensor = false, sound = true, best = 0;   // menu | lobby | play | pause | end
 let R = { seed: 0, start: 0, round: 0 }, hits = {}, specs = [], soloT = 0, cool = 0, shots = 0, idle = 0, centered = false, heat = 0;
@@ -293,8 +314,8 @@ function hud() {
 
 /* ---------- Tur akışı ---------- */
 const now = () => room1 ? (Date.now() + offset - R.start) / 1000 : soloT;
-function clearBugs() { for (const b of live.values()) kill(b); live.clear(); while (fx.length) scene.remove(fx.pop().g); }
-function kill(b) { scene.remove(b.g); b.mats.forEach(m => m.dispose()); }
+function clearBugs() { for (const b of live.values()) kill(b); live.clear(); while (fx.length) { const f = fx.pop(); scene.remove(f.g); if (f.bug) kill(f.bug); } }
+function kill(b) { scene.remove(b.g, b.sh); b.mats.forEach(m => m.dispose()); b.sh.material.dispose(); if (b.glow) b.glow.material.dispose(); }
 function beginRound(seed) {
   clearBugs(); specs = plan(seed); cool = 0; shots = 0; idle = 0; centered = false; tickS = null; mode = 'play'; show(null);
   $('lens').hidden = false; $('bCenter').hidden = !sensor; $('bPause').textContent = room1 ? 'Çık' : 'Duraklat'; hud();
@@ -309,19 +330,21 @@ function finish() {
 }
 function menu() {
   mode = 'menu'; stopCam(); sensor = false; yaw = pitch = 0; clearBugs(); show('start');
-  for (const [kind, x, y, s] of [['ugur', .02, .95, .36], ['altin', -.55, 1.3, .25], ['ates', .6, 1.42, .24], ['ari', .62, .62, .22]]) { const b = { kind, ...makeBug(kind), deco: true, rz: x * -1.1 }; b.g.position.set(x, y, -2.4); b.g.scale.setScalar(s); b.g.lookAt(0, 0, 0); b.g.rotateZ(b.rz); scene.add(b.g); live.set('d' + kind, b); }
+  for (const [kind, x, y, s] of [['ugur', .02, .98, .29], ['altin', -.46, 1.28, .19], ['ates', .48, 1.36, .17], ['ari', .52, .78, .17]]) { const b = { kind, ...makeBug(kind), deco: true, rz: x * -1.1 }; b.g.position.set(x, y, -2.4); b.g.scale.setScalar(s); b.g.lookAt(0, 0, 0); b.g.rotateZ(b.rz); scene.add(b.g); live.set('d' + kind, b); }
 }
 
 /* ---------- Ağ atma ---------- */
-const fwd = V(0, 0, -1);
+const fwd = V(0, 0, -1), FLAT = new THREE.Quaternion().setFromAxisAngle(V(1, 0, 0), -Math.PI / 2);
 const angTo = b => fwd.angleTo(b.dir);
 function fire() {
   if (mode !== 'play' || cool > 0 || now() < 0) return;
   cool = .3; shots++; whoosh();
-  const g = new THREE.Group(), m = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true }), p = [];
-  for (let i = 0; i < 12; i++) { const a = i / 12 * Math.PI * 2, b = (i + 1) / 12 * Math.PI * 2; p.push(0, 0, 0, Math.cos(a), Math.sin(a), 0); for (const r of [.33, .66, 1]) p.push(Math.cos(a) * r, Math.sin(a) * r, 0, Math.cos(b) * r, Math.sin(b) * r, 0); }
-  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.add(new THREE.LineSegments(geo, m)); g.quaternion.copy(camera.quaternion); scene.add(g);
-  fx.push({ g, m, net: fwd.clone(), down: V(0, -.5, 0).applyQuaternion(camera.quaternion), age: 0, life: .42 });
+  const m = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true }), p = [], dome = q => .42 * (1 - q * q);
+  const pt = (a, q) => p.push(Math.cos(a) * q, Math.sin(a) * q, dome(q));
+  for (let i = 0; i < 16; i++) { const a = i / 16 * Math.PI * 2, b = (i + 1) / 16 * Math.PI * 2; for (let j = 0; j < 5; j++) { pt(a, j / 5); pt(a, (j + 1) / 5); pt(a, (j + 1) / 5); pt(b, (j + 1) / 5); } }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); const g = new THREE.LineSegments(geo, m); scene.add(g);
+  const far = fwd.y < -.05 ? eye() / -fwd.y : 99, floor = far < 4.5; // yere nişan alındıysa ağ zemine serilir
+  fx.push({ g, m, net: fwd.clone().multiplyScalar(floor ? far : 2.8), q0: camera.quaternion.clone(), q1: floor ? FLAT : camera.quaternion.clone(), from: V(.12, -.45, -.4).applyQuaternion(camera.quaternion), age: 0, life: .75 });
   let hit = null, a = CFG.yakala * rad0;
   for (const b of live.values()) { const d = angTo(b); if (d < a && b.s > .35) { a = d; hit = b; } }
   if (hit) claim(hit.i);
@@ -335,8 +358,8 @@ function caught(k, who) { // yerel ya da uzaktan gelen yakalama
   const i = +k.slice(1), sp = specs[i]; if (!sp) return; const K = KIND[sp.kind], b = live.get(i), mine = who === pid;
   if (b) {
     const m = new THREE.MeshBasicMaterial({ color: new THREE.Color(K.c) });
-    for (let j = 0; j < 16; j++) { const g = new THREE.Mesh(G.drop, m); g.position.copy(b.g.position); scene.add(g); fx.push({ g, v: V(Math.random() - .5, Math.random() - .2, Math.random() - .5).multiplyScalar(3.4), age: 0, life: .7 }); }
-    kill(b); live.delete(i);
+    for (let j = 0; j < 14; j++) { const g = new THREE.Mesh(G.drop, m); g.position.copy(b.g.position); scene.add(g); fx.push({ g, v: V(Math.random() - .5, Math.random() * .9, Math.random() - .5).multiplyScalar(2.2), age: 0, life: .6, wait: .16 }); }
+    live.delete(i); b.sh.visible = false; dressBug(b, clock, 1); fx.push({ g: b.g, bug: b, p0: b.g.position.clone(), s0: b.g.scale.x, mine, age: 0, life: .62 });
   }
   if (mine) { idle = 0; const e = el('div', (K.puan < 0 ? '−' : '+') + Math.abs(K.puan), 'pt'); e.style.color = K.puan < 0 ? '#ffb3a6' : '#ffcf3a'; $('hud').append(e); setTimeout(() => e.remove(), 1000); if (K.puan < 0) { SFX.bad(); say('Arı soktu!'); buzz([60, 40, 60]); } else { SFX.good(K.puan); buzz(25); } }
   else { SFX.other(); say(`${names[who] || 'Rakibin'}: ${K.puan < 0 ? 'arı soktu' : K.ad.toLocaleLowerCase('tr') + ' yakaladı'}`, 1200); }
@@ -463,22 +486,27 @@ addEventListener('keydown', e => { keys[e.key] = 1; if (e.key === ' ' && mode ==
 addEventListener('keyup', e => keys[e.key] = 0);
 
 /* ---------- Döngü ---------- */
-const ray = new THREE.Raycaster(), q2 = new THREE.Quaternion(), inv = new THREE.Quaternion();
-let clock = 0, tickS = null, chirp = 0;
-function placeBug(b, T) {
-  const t = T - b.t0, hop = Math.floor(t / b.len), u = t - hop * b.len;
-  if (hop !== b.hop) {
-    b.hop = hop; b.at = spot(b, hop); b.d = 3;
-    if (room.visible) { ray.set(V(0, 0, 0), dirOf(b.at.yaw, b.at.el)); const h = ray.intersectObject(room, true)[0]; b.d = h ? Math.max(1.2, h.distance - .35) : 3; }
-  }
-  const w = b.kind === 'ates' ? 1.5 : .9, a = t * w + b.ph;
-  b.dir = dirOf(b.at.yaw + .09 * Math.sin(a), b.at.el + .06 * Math.sin(2 * a));
-  b.s = Math.max(0, Math.min(1, u * 4, (b.len - u) * 4, (CFG.omur - t) * 4));
-  b.g.position.copy(b.dir).multiplyScalar(b.d); b.g.lookAt(0, 0, 0);
-  b.g.rotateZ(Math.atan2(.12 * Math.cos(2 * a), -.09 * Math.cos(a)) - Math.PI / 2);
-  b.g.scale.setScalar(Math.max(.001, KIND[b.kind].r * b.d / 3 * b.s));
+const q2 = new THREE.Quaternion(), inv = new THREE.Quaternion();
+let clock = 0, tickS = null, chirp = 0, hum = 0;
+const eye = () => room.visible ? 1.55 : $('iSit').checked ? 1 : 1.4; // telefonun yerden yüksekliği (m)
+function bugPos(b, t, out) {
+  const p = b.at, f = b.ph, K = KIND[b.kind];
+  if (K.ucar) return out.set(p.x + .42 * Math.sin(.9 * t + f), p.h - eye() + .2 * Math.sin(1.9 * t + f) + .05 * Math.sin(6 * t), p.z + .36 * Math.sin(1.3 * t + f * 2));
+  const w = t - .8 * Math.sin(t * 1.7) / 1.7; // dur-kalk yürüyüş
+  return out.set(p.x + .36 * Math.sin(.8 * w + f), K.r * .42 - eye(), p.z + .3 * Math.sin(1.25 * w + f * 2));
 }
-function dirOf(y, e) { return V(-Math.sin(y) * Math.cos(e), Math.sin(e), -Math.cos(y) * Math.cos(e)); }
+const pA = V(0, 0, 0), pB = V(0, 0, 0), vX = V(0, 0, 0), vU = V(0, 0, 0), bas = new THREE.Matrix4();
+function placeBug(b, T, dt) {
+  const t = T - b.t0, hop = Math.floor(t / b.len), u = t - hop * b.len, K = KIND[b.kind];
+  if (hop !== b.hop) { b.hop = hop; b.at = spot(b, hop); }
+  bugPos(b, t, pA); bugPos(b, t + .06, pB).sub(pA); const sp = pB.length() / .06; b.gait += sp * dt * 42;
+  pB.y = K.ucar ? pB.length() * .45 : 0; if (pB.lengthSq() < 1e-9) pB.set(0, 0, 1); pB.normalize();
+  vX.crossVectors(pB, UP).normalize(); vU.crossVectors(vX, pB); bas.makeBasis(vX, pB, vU); q2.setFromRotationMatrix(bas);
+  if (b.hop !== b.qHop) { b.qHop = b.hop; b.g.quaternion.copy(q2); } else b.g.quaternion.slerp(q2, Math.min(1, dt * 7));
+  b.s = Math.max(0, Math.min(1, u * 4, (b.len - u) * 4, (CFG.omur - t) * 4));
+  b.g.position.copy(pA); b.dir = pA.clone().normalize(); b.g.scale.setScalar(Math.max(.001, K.r * b.s));
+  b.sh.position.set(pA.x, .006 - eye(), pA.z); b.sh.scale.setScalar(Math.max(.001, K.r * b.s * (K.ucar ? 1.5 : 1.55)));
+}
 function step(dt) {
   clock += dt; cool -= dt;
   if (sensor) camera.quaternion.slerp(q2.copy(offQ).multiply(rawQ), 1 - Math.exp(-dt * 28));
@@ -490,9 +518,14 @@ function step(dt) {
   if (mode === 'play') play(dt); else for (const b of live.values()) if (b.deco) { dressBug(b, clock, 1); b.g.rotation.z += Math.sin(clock * 2 + b.rz * 9) * .0015; }
   for (let i = fx.length; i--;) {
     const f = fx[i]; f.age += dt; const k = f.age / f.life;
-    if (f.net) { const e = Math.min(1, k * 1.8); f.g.position.copy(f.net).multiplyScalar(.5 + 2.3 * e).addScaledVector(f.down, 1 - e); f.g.scale.setScalar(.03 + .33 * e); f.m.opacity = Math.min(1, 2.2 - k * 2.2); }
-    else { f.v.y -= dt * 4; f.g.position.addScaledVector(f.v, dt); f.g.scale.setScalar(Math.max(.001, 1 - k)); }
-    if (k >= 1) { scene.remove(f.g); if (f.net) { f.m.dispose(); f.g.children[0].geometry.dispose(); } fx.splice(i, 1); }
+    if (f.net) { const e = Math.min(1, k * 3.2), o = 1 - (1 - e) ** 2; f.g.position.lerpVectors(f.from, f.net, o); f.g.position.y += Math.sin(e * Math.PI) * .22; THREE.Quaternion.slerp(f.q0, f.q1, f.g.quaternion, o); f.g.scale.set(.06 + .26 * o, .06 + .26 * o, .3 * (1 - .5 * k)); f.m.opacity = Math.min(1, 2.6 - k * 2.6); }
+    else if (f.bug) { // ağda çırpınır, sonra yakalayana doğru çekilir
+      const e = Math.max(0, (k - .4) / .6); if (f.mine) f.g.position.lerpVectors(f.p0, V(0, -.35, -.5).applyQuaternion(camera.quaternion), e * e); else f.g.position.y = f.p0.y + e * .4;
+      f.g.rotateZ(Math.sin(f.age * 60) * .12 * (1 - e)); f.g.scale.setScalar(Math.max(.001, f.s0 * (1 - e * (f.mine ? .85 : 1)))); f.bug.gait += dt * 40; dressBug(f.bug, clock, 1);
+    }
+    else if (f.age < f.wait) f.g.visible = false;
+    else { f.g.visible = true; f.v.y -= dt * 4; f.g.position.addScaledVector(f.v, dt); f.g.scale.setScalar(Math.max(.001, 1 - k)); }
+    if (k >= 1) { scene.remove(f.g); if (f.bug) kill(f.bug); if (f.net) { f.m.dispose(); f.g.geometry.dispose(); } fx.splice(i, 1); }
   }
 }
 function play(dt) {
@@ -505,15 +538,15 @@ function play(dt) {
     else if (left <= 5 && left > 0) SFX.beep();
   }
   if (T < 0) return;
-  if (!centered) { centered = true; if (T < 2) { if (sensor) center(); else yaw = pitch = 0; } SFX.go(); say(sensor ? 'Telefonu gezdir, büyüteçte görünce dokun' : 'Sürükleyerek ara, büyüteçte görünce dokun', 3200); }
+  if (!centered) { centered = true; if (T < 2) { if (sensor) center(); else yaw = pitch = 0; } SFX.go(); say(sensor ? 'Yere ve havaya bak, büyüteçte görünce dokun' : 'Sürükle, yere ve havaya bak, görünce dokun', 3200); }
   if (T >= CFG.sure) return finish();
   idle += dt;
   let near = null, na = 9, lock = false;
   for (const p of specs) {
     const on = T >= p.t0 && T < p.t0 + CFG.omur && !hits['b' + p.i]; let b = live.get(p.i);
     if (!on) { if (b) { kill(b); live.delete(p.i); } continue; }
-    if (!b) { b = { ...p, ...makeBug(p.kind), hop: -1, show: 0 }; scene.add(b.g); live.set(p.i, b); }
-    placeBug(b, T); const a = angTo(b) / rad0, want = Math.max(0, Math.min(1, (CFG.buyutec + 3 - a) / 4));
+    if (!b) { b = { ...p, ...makeBug(p.kind), hop: -1, show: 0 }; scene.add(b.g, b.sh); live.set(p.i, b); }
+    placeBug(b, T, dt); const a = angTo(b) / rad0, want = Math.max(0, Math.min(1, (CFG.buyutec + 2 - a) / 3));
     b.show += (want - b.show) * Math.min(1, dt * 12); dressBug(b, clock + b.ph, b.show);
     if (b.s > .35 && a < CFG.yakala) lock = true;
     if (b.kind !== 'ari' && a < na * 57.3) { na = a / 57.3; near = b; }
@@ -524,6 +557,7 @@ function play(dt) {
   const v = near && near.dir.clone().applyQuaternion(inv.copy(camera.quaternion).invert());
   chirp -= dt;
   if (near && chirp <= 0) { chirp = 1.5 - heat * 1.15; for (let i = 0; i < 3; i++) tone(2900, 3300, .035, 'triangle', .05 + heat * heat * .3, i * .05, Math.max(-1, Math.min(1, v.x * 1.4))); }
+  hum -= dt; if (hum <= 0) { hum = .22; let w = null, wa = .6; for (const b of live.values()) if (b.kind === 'ari') { const q = angTo(b); if (q < wa) { wa = q; w = b; } } if (w) { const x = w.dir.clone().applyQuaternion(inv).x; tone(205, 190 + Math.random() * 40, .24, 'sawtooth', .02 + .09 * (1 - wa / .6), 0, Math.max(-1, Math.min(1, x * 1.5))); } } // arı yaklaştı uyarısı
   const A = $('arrow'); A.hidden = !(near && idle > 7 && na * 57.3 > 22);
   if (!A.hidden) { const a = Math.atan2(-v.y, v.x); A.style.transform = `translate(${innerWidth / 2 + Math.cos(a) * (innerWidth / 2 - 36)}px,${innerHeight / 2 + Math.sin(a) * (innerHeight / 2 - 150)}px) rotate(${a}rad)`; }
 }
