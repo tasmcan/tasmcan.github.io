@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>Denizanası Avı</title>
+<meta name="claude:search" content="Telefon tarayıcısında çalışan artırılmış gerçeklik (AR) hedef vurma oyunu. Oyuncu odada süzülen renkli denizanalarını 60 saniye içinde baloncukla yakalar, dikenli balıklardan kaçınır. Kamera yoksa çizilmiş bir gece odasında oynanır. Browser AR shooter, bubble game.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&display=swap">
+<style>
+:root{color-scheme:dark;--deep:#0b2f4a;--foam:#f2fbff;--coral:#ff6f61;--sun:#ffd447;
+ --t:env(safe-area-inset-top,0px);--b:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;background:var(--deep);color:var(--foam);
+ font:500 17px/1.4 "Baloo 2",ui-rounded,"Trebuchet MS",sans-serif;user-select:none;-webkit-user-select:none}
+#cam,#gl{position:fixed;inset:0;width:100%;height:100%}
+#cam{object-fit:cover;display:none}
+#gl{touch-action:none;display:block}
+button{font-family:inherit;font-size:18px;font-weight:700;line-height:1.1;min-height:48px;border:0;border-radius:24px;padding:12px 22px;cursor:pointer;color:var(--deep);background:var(--foam)}
+button:focus-visible{outline:3px solid var(--sun);outline-offset:3px}
+.main{background:var(--coral);color:#2b0703}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="gl" aria-label="Oyun alanı"></canvas>
+
+<style>
+#hud{position:fixed;inset:0;pointer-events:none;text-shadow:0 2px 6px #001a2ecc}
+#top{position:absolute;top:calc(12px + var(--t));left:16px;right:16px;display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+#top b{display:block;font-size:40px;line-height:1;font-weight:800;font-variant-numeric:tabular-nums}
+#top span{font-size:15px}
+#top div:last-child{text-align:right}
+#bar{position:absolute;top:calc(84px + var(--t));left:16px;right:16px;height:8px;border-radius:4px;background:#001a2e88;overflow:hidden}
+#bar i{display:block;height:100%;width:100%;background:var(--sun);transform-origin:left}
+#aim{position:absolute;left:50%;top:50%;width:56px;height:56px;margin:-28px;border:3px solid var(--foam);border-radius:50%;box-shadow:0 0 0 2px #001a2e66}
+#aim::after{content:"";position:absolute;inset:21px;border-radius:50%;background:var(--sun)}
+#arrow{position:absolute;left:0;top:0;width:44px;height:44px;margin:-22px}
+#arrow svg{width:100%;display:block}
+#msg{position:absolute;left:16px;right:16px;top:24%;text-align:center;font-size:28px;font-weight:800;opacity:0;transition:opacity .25s}
+#msg.on{opacity:1}
+.pt{position:absolute;font-size:28px;font-weight:800;transform:translate(-50%,-50%);animation:up .9s ease-out forwards}
+@keyframes up{to{transform:translate(-50%,-190%);opacity:0}}
+#btns{position:absolute;left:16px;right:16px;bottom:calc(16px + var(--b));display:flex;justify-content:space-between;gap:8px}
+#btns button{pointer-events:auto;background:#06263ddd;color:var(--foam);font-size:16px;padding:10px 18px}
+</style>
+<div id="hud" hidden>
+ <div id="top"><div><b id="score">0</b><span id="combo">Seviye 1</span></div><div><b id="time">60</b><span>saniye</span></div></div>
+ <div id="bar"><i></i></div>
+ <div id="aim"></div>
+ <div id="arrow" hidden><svg viewBox="0 0 44 44"><path d="M14 8 34 22 14 36 19 22Z" fill="#ffd447" stroke="#06263d" stroke-width="3" stroke-linejoin="round"/></svg></div>
+ <div id="msg" role="status"></div>
+ <div id="btns"><button id="bPause">Duraklat</button><button id="bCenter">Ortala</button><button id="bSound" aria-pressed="true">Ses açık</button></div>
+</div>
+
+<style>
+.panel{position:fixed;left:0;right:0;bottom:0;padding:56px 22px calc(22px + var(--b));background:linear-gradient(#0b2f4a00,#0b2f4aee 22%,#0b2f4a)}
+.panel>div{max-width:440px;margin:auto;display:grid;gap:12px}
+.panel h1,.panel h2{margin:0;font-size:clamp(38px,12vw,52px);line-height:1;font-weight:800}
+.panel p{margin:0}
+.panel ul{margin:0;padding:0;list-style:none;display:grid;gap:4px}
+.panel li{display:flex;align-items:center;gap:10px}
+.panel li i{flex:none;width:18px;height:18px;border-radius:50%}
+.note{font-size:15px;color:#bfe0ee}
+#nums{display:flex;gap:24px;flex-wrap:wrap}
+#nums b{display:block;font-size:34px;line-height:1.1;font-weight:800}
+</style>
+<section id="start" class="panel"><div>
+ <h1>Denizanası Avı</h1>
+ <p>Odanı denizanaları bastı. 60 saniyede baloncukla yakalayabildiğin kadarını yakala.</p>
+ <ul>
+  <li><i style="background:#ff6f61"></i>Mercan: 10 puan</li>
+  <li><i style="background:#ffd447"></i>Sarı: küçük ve hızlı, 25 puan</li>
+  <li><i style="background:#8b4be0"></i>Dikenli balık: vurma, 15 puan götürür</li>
+ </ul>
+ <button id="bAR" class="main">Kamerayla oyna</button>
+ <button id="bRoom">Sanal odada oyna</button>
+ <p id="note" class="note"></p>
+</div></section>
+<section id="pause" class="panel" hidden><div>
+ <h2>Duraklatıldı</h2><button id="bGo" class="main">Devam et</button>
+</div></section>
+<section id="end" class="panel" hidden><div>
+ <h2 id="endT">Süre doldu</h2>
+ <div id="nums"></div>
+ <button id="bAgain" class="main">Tekrar oyna</button>
+ <button id="bHome">Başa dön</button>
+</div></section>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+if (!window.THREE) { $('note').textContent = '3D kütüphanesi yüklenemedi. Bağlantını kontrol edip sayfayı yenile.'; $('bAR').hidden = $('bRoom').hidden = true; throw Error('three.js yok'); }
+
+/* ---------- Ayarlar: oyunu buradan dengeleyebilirsin ---------- */
+const CFG = { sure: 60, seviyeBasi: 6, omur: 10, baloncukHizi: 15, atisArasi: 0.16, fov: 70 };
+const KIND = {
+  mercan: { c: 0xff6f61, r: .34, hiz: .55, puan: 10 },
+  sari:   { c: 0xffd447, r: .23, hiz: 1.15, puan: 25 },
+  diken:  { c: 0x8b4be0, r: .32, hiz: .45, puan: -15 }
+};
+
+/* ---------- Sahne ---------- */
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const renderer = new THREE.WebGLRenderer({ canvas: $('gl'), alpha: true, antialias: true });
+renderer.setClearColor(0, 0);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(CFG.fov, 1, .05, 60);
+scene.add(new THREE.HemisphereLight(0xcfeeff, 0x24405a, .75));
+const key = new THREE.PointLight(0xffd9a0, .8, 12); key.position.set(2.6, .6, -3.4); scene.add(key);
+function resize() {
+  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+/* Kamera olmadığında kullanılan oda */
+const room = new THREE.Group(); scene.add(room);
+{
+  const mat = (c, e) => new THREE.MeshLambertMaterial({ color: c, emissive: e || 0 });
+  const box = (w, h, d, c, x, y, z, e) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(c, e)); m.position.set(x, y, z); room.add(m); return m; };
+  const shell = new THREE.Mesh(new THREE.BoxGeometry(11, 3.8, 11), [0x3a93ad, 0x3a93ad, 0x4b9db5, 0xa86f54, 0x3a93ad, 0x3a93ad].map(c => { const m = mat(c); m.side = THREE.BackSide; return m; }));
+  shell.position.y = .3; room.add(shell);
+  // süpürgelik
+  for (const s of [-1, 1]) { box(11, .16, .06, 0xe9f4f5, 0, -1.5, s * 5.45); box(.06, .16, 11, 0xe9f4f5, s * 5.45, -1.5, 0); }
+  // pencere, ay ve yıldızlar
+  box(2.5, 1.9, .08, 0xe9f4f5, -1.1, .75, -5.44); box(2.26, 1.66, .1, 0x0a2145, -1.1, .75, -5.42, 0x0a2145);
+  const moon = new THREE.Mesh(new THREE.CircleGeometry(.3, 32), new THREE.MeshBasicMaterial({ color: 0xfff3c4 })); moon.position.set(-.55, 1.1, -5.36); room.add(moon);
+  for (const [x, y] of [[-1.9, 1.3], [-1.5, .9], [-1.8, .35], [-.4, .4], [-.9, .6]]) box(.04, .04, .01, 0xffffff, x, y, -5.36, 0xffffff);
+  box(.07, 1.7, .05, 0xe9f4f5, -1.1, .75, -5.33); box(2.3, .07, .05, 0xe9f4f5, -1.1, .75, -5.33);
+  // koltuk
+  box(2.7, .45, 1, 0xf08a5d, -1.1, -1.2, -4.5); box(2.7, .75, .28, 0xe0764a, -1.1, -.75, -4.95);
+  for (const s of [-1, 1]) box(.3, .7, 1.05, 0xe0764a, -1.1 + s * 1.4, -1.08, -4.5);
+  box(.5, .45, .18, 0xffd447, -1.95, -.75, -4.7).rotation.z = .25;
+  // lambader
+  box(.06, 1.9, .06, 0x24323f, 2.6, -.65, -4.5); box(.5, .05, .5, 0x24323f, 2.6, -1.56, -4.5);
+  const shade = new THREE.Mesh(new THREE.CylinderGeometry(.24, .42, .5, 28, 1, true), new THREE.MeshBasicMaterial({ color: 0xffe2a3, side: THREE.DoubleSide })); shade.position.set(2.6, .45, -4.5); room.add(shade);
+  // halı
+  const rug = new THREE.Mesh(new THREE.CircleGeometry(2.1, 48), mat(0xf3e3c3)); rug.rotation.x = -Math.PI / 2; rug.position.set(0, -1.57, -2); room.add(rug);
+  const rug2 = new THREE.Mesh(new THREE.RingGeometry(1.5, 1.75, 48), mat(0xd9604c)); rug2.rotation.x = -Math.PI / 2; rug2.position.set(0, -1.565, -2); room.add(rug2);
+  // sağda kitaplık
+  box(.5, 2.7, 2.4, 0x6b3f2c, 5.2, -.2, -.6);
+  const bc = [0xff6f61, 0xffd447, 0x57c4b8, 0xf3e3c3, 0x3d6fb4, 0xd98ab0];
+  for (let r = 0; r < 4; r++) for (let i = 0; i < 11; i++) box(.2, .34 + ((i * 7 + r * 3) % 5) * .035, .14, bc[(i * 5 + r) % 6], 4.9, -1.15 + r * .64, -1.6 + i * .19);
+  // solda tablo ve dolap, arkada kapı
+  box(.08, 1.3, 1.8, 0xf3e3c3, -5.42, .7, -.8); box(.1, 1.1, 1.6, 0x57c4b8, -5.4, .7, -.8); box(.12, .4, 1.6, 0x3d6fb4, -5.39, .35, -.8);
+  box(.7, .8, 2, 0x6b3f2c, -5.05, -1.15, -.8);
+  box(1.4, 2.8, .1, 0xf3e3c3, .5, -.2, 5.42); box(.1, .1, .14, 0xffd447, .95, -.25, 5.33);
+}
+
+/* ---------- Canlılar ---------- */
+const clockU = { value: 0 };
+const skin = {};
+for (const k in KIND) skin[k] = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  uniforms: { t: clockU, c: { value: new THREE.Color(KIND[k].c) } },
+  vertexShader: `uniform float t;varying vec3 n,v;varying float y;void main(){vec3 p=position;y=p.y;
+    if(p.y<0.){float a=-p.y;p.x+=sin(t*3.+p.y*4.+position.z*5.)*a*.16;p.z+=cos(t*2.4+p.y*4.+position.x*5.)*a*.16;}
+    else{float s=1.+.07*sin(t*4.);p.xz*=s;p.y*=2.-s;}
+    vec4 m=modelViewMatrix*vec4(p,1.);n=normalize(normalMatrix*normal);v=normalize(-m.xyz);gl_Position=projectionMatrix*m;}`,
+  fragmentShader: `uniform vec3 c;varying vec3 n,v;varying float y;void main(){float r=pow(1.-abs(dot(n,v)),1.6);
+    float up=clamp(y,0.,1.);vec3 k=mix(c*.82,c*1.12,up);k=mix(k,vec3(1.),r*.6);
+    gl_FragColor=vec4(k,y<0.?.82:mix(.86,1.,r));}`
+});
+const G = {
+  bell: new THREE.SphereGeometry(1, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2),
+  ball: new THREE.SphereGeometry(1, 24, 16), cone: new THREE.ConeGeometry(.13, .42, 8),
+  smile: new THREE.TorusGeometry(.13, .028, 8, 16, Math.PI), drop: new THREE.SphereGeometry(.05, 8, 6),
+  tent: Array.from({ length: 7 }, (_, i) => {
+    const a = i / 7 * Math.PI * 2, L = 1.3 + (i % 3) * .35, g = new THREE.CylinderGeometry(.085, .025, L, 6, 10);
+    g.translate(Math.cos(a) * .62, -L / 2, Math.sin(a) * .62); return g;
+  })
+};
+const M = {
+  dark: new THREE.MeshBasicMaterial({ color: 0x1a1030 }), white: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+  cheek: new THREE.MeshBasicMaterial({ color: 0xff9fa8 }), purple: new THREE.MeshLambertMaterial({ color: 0x8b4be0, emissive: 0x2c1256 }),
+  spike: new THREE.MeshLambertMaterial({ color: 0xe9ddff, emissive: 0x3a2a55 }),
+  bubble: new THREE.ShaderMaterial({ transparent: true, depthWrite: false,
+    vertexShader: 'varying vec3 n,v;void main(){vec4 m=modelViewMatrix*vec4(position,1.);n=normalize(normalMatrix*normal);v=normalize(-m.xyz);gl_Position=projectionMatrix*m;}',
+    fragmentShader: `varying vec3 n,v;void main(){float f=1.-max(dot(n,v),0.);float s=smoothstep(.93,.97,dot(n,normalize(vec3(-.5,.65,.6))));
+      vec3 k=mix(vec3(.6,.92,1.),vec3(1.,.75,.95),n.y*.5+.5);gl_FragColor=vec4(mix(k,vec3(1.),s),max(pow(f,2.)*.95+.1,s));}` })
+};
+const add = (g, geo, m, x, y, z, s) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); if (s) o.scale.setScalar(s); g.add(o); return o; };
+function face(g, z, y, angry) {
+  for (const s of [-1, 1]) {
+    add(g, G.ball, M.white, s * .3, y, z, .17); add(g, G.ball, M.dark, s * .28, y, z + .09, .115); add(g, G.ball, M.white, s * .28 + .04, y + .05, z + .19, .035);
+    if (angry) { const b = add(g, G.ball, M.dark, s * .3, y + .2, z + .08, 1); b.scale.set(.2, .045, .06); b.rotation.z = s * .45; }
+    else { const c = add(g, G.ball, M.cheek, s * .52, y - .14, z - .06, 1); c.scale.set(.09, .06, .04); }
+  }
+  const m = add(g, G.smile, M.dark, 0, angry ? y - .3 : y - .1, z + .1); if (!angry) m.rotation.z = Math.PI;
+}
+function creature(kind) {
+  const g = new THREE.Group();
+  if (kind === 'diken') {
+    add(g, G.ball, M.purple, 0, 0, 0, .85);
+    for (let i = 0; i < 30; i++) { // eşit dağılımlı dikenler
+      const y = 1 - (i + .5) / 15, a = i * 2.39996, r = Math.sqrt(1 - y * y), d = V(Math.cos(a) * r, y, Math.sin(a) * r);
+      if (d.z > .72) continue;
+      const c = add(g, G.cone, M.spike, d.x, d.y, d.z); c.quaternion.setFromUnitVectors(V(0, 1, 0), d);
+    }
+    face(g, .72, .12, true);
+  } else {
+    add(g, G.bell, skin[kind], 0, 0, 0); G.tent.forEach(t => add(g, t, skin[kind], 0, 0, 0)); face(g, .86, .3);
+  }
+  return g;
+}
+
+/* ---------- Durum ---------- */
+let mode = 'menu', ar = false, sensor = false;       // mode: menu | play | pause | end
+let S = {}, targets = [], shots = [], bits = [], caught = [], sound = true, best = 0;
+try { best = +localStorage.getItem('denizanasi-rekor') || 0; } catch {}
+const rnd = (a, b) => a + Math.random() * (b - a);
+const level = () => 1 + Math.floor(S.catch / CFG.seviyeBasi);
+
+function spawn(kind, yaw, h, dist) {
+  const K = KIND[kind], g = creature(kind), t = { kind, K, g, yaw, yaw0: yaw, h, dist, age: 0, ph: rnd(0, 6), dir: Math.random() < .5 ? -1 : 1 };
+  g.scale.setScalar(.001); scene.add(g); targets.push(t); place(t, 0); return t;
+}
+function place(t, dt) {
+  const lv = mode === 'play' ? 1 + (level() - 1) * .14 : .5;
+  t.age += dt; t.yaw = t.yaw0 + t.dir * Math.sin(t.age * t.K.hiz * lv * 1.4) * .34;
+  const y = t.h + Math.sin(t.age * 1.5 * lv + t.ph) * .28;
+  t.g.position.set(-Math.sin(t.yaw) * t.dist, y, -Math.cos(t.yaw) * t.dist);
+  t.g.lookAt(camera.position); t.g.rotateZ(Math.sin(t.age * 1.8 + t.ph) * .16);
+  const out = t.leave ? Math.max(0, 1 - (t.age - t.leave) * 2.5) : 1;
+  t.g.scale.setScalar(Math.max(.001, t.K.r * Math.min(1, t.age * 3) * out));
+  return out > 0;
+}
+function viewYaw() { const f = V(0, 0, -1).applyQuaternion(camera.quaternion); return Math.atan2(-f.x, -f.z); }
+function spawnRandom() {
+  const lv = level(), r = Math.random(), bad = lv > 1 ? Math.min(.3, .12 + lv * .03) : .08;
+  const kind = S.count < 2 ? 'mercan' : r < bad ? 'diken' : r < bad + .24 ? 'sari' : 'mercan';
+  const spread = S.count < 3 ? .15 : Math.min(2.6, .1 + lv * .28);  // seviye arttıkça çevreye yayılır
+  S.count++; spawn(kind, viewYaw() + rnd(-spread, spread), rnd(-.55, .85), rnd(2.4, 4.2));
+}
+function clearAll() { for (const a of [targets, shots, bits, caught]) { a.forEach(o => scene.remove(o.g)); a.length = 0; } }
+
+/* ---------- Ses ---------- */
+let ac;
+function tone(f0, f1, d, type = 'sine', vol = .18, wait = 0) {
+  if (!sound || !ac) return;
+  const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + wait;
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + d);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + d);
+  o.connect(g).connect(ac.destination); o.start(t); o.stop(t + d);
+}
+const buzz = p => { try { navigator.vibrate && navigator.vibrate(p); } catch {} };
+
+/* ---------- Atış ve isabet ---------- */
+function fire(nx = 0, ny = 0) {
+  if (mode !== 'play' || S.cool > 0) return;
+  S.cool = CFG.atisArasi; S.shots++;
+  const d = V(nx, ny, .5).unproject(camera).sub(camera.position).normalize();
+  const g = new THREE.Mesh(G.ball, M.bubble); g.scale.setScalar(.09);
+  // baloncuk alttan çıkar, nişan çizgisine oturur
+  g.position.copy(camera.position).addScaledVector(d, .5); scene.add(g);
+  shots.push({ g, d, p: g.position.clone(), off: V(0, -.28, 0).applyQuaternion(camera.quaternion), age: 0 });
+  tone(380, 760, .1, 'sine', .12);
+}
+function hit(t, shot) {
+  targets.splice(targets.indexOf(t), 1);
+  const bad = t.kind === 'diken';
+  let pts = t.K.puan;
+  if (bad) { S.combo = 0; tone(200, 70, .35, 'sawtooth', .12); buzz([60, 40, 60]); }
+  else {
+    const before = level();
+    S.catch++; S.combo++; S.hits++; pts *= Math.min(4, 1 + Math.floor(S.combo / 4));
+    tone(520 + S.combo * 30, 1100 + S.combo * 30, .16, 'triangle', .2); buzz(25);
+    if (level() > before) { say('Seviye ' + level()); [523, 659, 784].forEach((f, i) => tone(f, f, .16, 'triangle', .15, .1 + i * .09)); }
+  }
+  S.score = Math.max(0, S.score + pts);
+  const b = new THREE.Mesh(G.ball, M.bubble); b.scale.setScalar(1.6); t.g.add(b); t.bubble = b;
+  caught.push({ g: t.g, age: 0, s: t.g.scale.x, c: t.K.c, bad });
+  const p = t.g.position.clone().project(camera), el = document.createElement('div');
+  el.className = 'pt'; el.textContent = (pts > 0 ? '+' : '−') + Math.abs(pts); el.style.color = bad ? '#ffb3ab' : '#ffd447';
+  el.style.left = (p.x + 1) * 50 + '%'; el.style.top = (1 - p.y) * 50 + '%';
+  $('hud').append(el); setTimeout(() => el.remove(), 900);
+  hud();
+}
+function pop(pos, color) {
+  const m = new THREE.MeshBasicMaterial({ color });
+  for (let i = 0; i < 14; i++) { const g = new THREE.Mesh(G.drop, m); g.position.copy(pos); scene.add(g); bits.push({ g, v: V(rnd(-1, 1), rnd(-.4, 1.3), rnd(-1, 1)).multiplyScalar(1.7), age: 0 }); }
+  tone(900, 1700, .07, 'sine', .1);
+}
+
+/* ---------- Arayüz ---------- */
+let sayT;
+function say(s, ms = 1300) { $('msg').textContent = s; $('msg').classList.add('on'); clearTimeout(sayT); sayT = setTimeout(() => $('msg').classList.remove('on'), ms); }
+function hud() {
+  const x = Math.min(4, 1 + Math.floor(S.combo / 4));
+  $('score').textContent = S.score; $('combo').textContent = 'Seviye ' + level() + (x > 1 ? ', seri ×' + x : '');
+  $('time').textContent = Math.ceil(S.time); $('bar').firstChild.style.transform = `scaleX(${S.time / CFG.sure})`;
+}
+function show(id) { for (const p of ['start', 'pause', 'end']) $(p).hidden = p !== id; $('hud').hidden = id === 'start' || id === 'end'; }
+function menu() {
+  mode = 'menu'; stopCam(); sensor = false; yaw = pitch = 0; clearAll(); show('start');
+  spawn('mercan', .14, .62, 2.5); spawn('sari', -.3, 1.0, 2.9); spawn('diken', -.34, .25, 3.3); spawn('mercan', .5, .1, 3.6);
+}
+function begin() {
+  clearAll(); S = { score: 0, time: CFG.sure, catch: 0, combo: 0, hits: 0, shots: 0, cool: .3, next: 0, count: 0, tick: 99 };
+  mode = 'play'; show(null); hud();
+  $('aim').hidden = $('bCenter').hidden = !sensor;
+  say(sensor ? 'Telefonu çevir, dokunup baloncuk at' : 'Sürükleyip etrafına bak, dokunup baloncuk at', 3200);
+}
+function pause() { if (mode === 'play') { mode = 'pause'; show('pause'); $('hud').hidden = true; } }
+function resume() { if (ar) $('cam').play().catch(() => {}); mode = 'play'; show(null); }
+function finish() {
+  mode = 'end'; show('end');
+  const rec = S.score > best; if (rec) { best = S.score; try { localStorage.setItem('denizanasi-rekor', best); } catch {} }
+  $('endT').textContent = rec ? 'Yeni rekor!' : 'Süre doldu';
+  $('nums').innerHTML = [[S.score, 'puan'], [S.catch, 'denizanası'], ['%' + (S.shots ? Math.round(S.hits / S.shots * 100) : 0), 'isabet'], [best, 'rekor']].map(([a, b]) => `<div><b>${a}</b>${b}</div>`).join('');
+  [784, 659, 523].forEach((f, i) => tone(f, f, .2, 'triangle', .15, i * .12));
+}
+
+/* ---------- Kamera ve hareket sensörü ---------- */
+function stopCam() { const v = $('cam'); if (v.srcObject) v.srcObject.getTracks().forEach(t => t.stop()); v.srcObject = null; v.style.display = 'none'; ar = false; room.visible = true; }
+async function startCam() {
+  const st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+  const v = $('cam'); v.srcObject = st; v.style.display = 'block'; await v.play().catch(() => {});
+  ar = true; room.visible = false;
+  st.getVideoTracks()[0].addEventListener('ended', () => { if (ar) { stopCam(); say('Kamera kapandı, sanal odaya geçildi', 2500); } });
+}
+const rawQ = new THREE.Quaternion(), offQ = new THREE.Quaternion(), tiltQ = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2), scrQ = new THREE.Quaternion(), eul = new THREE.Euler();
+let gotSensor = false, yaw = 0, pitch = 0;
+const rad = Math.PI / 180, UP = V(0, 1, 0), ZED = V(0, 0, 1);
+function onOri(e) {
+  if (e.alpha == null || e.beta == null) return;
+  const so = (screen.orientation && screen.orientation.angle != null ? screen.orientation.angle : window.orientation) || 0;
+  eul.set(e.beta * rad, e.alpha * rad, -e.gamma * rad, 'YXZ');
+  rawQ.setFromEuler(eul).multiply(tiltQ).multiply(scrQ.setFromAxisAngle(ZED, -so * rad));
+  gotSensor = true;
+}
+function center() { const f = V(0, 0, -1).applyQuaternion(rawQ); offQ.setFromAxisAngle(UP, -Math.atan2(-f.x, -f.z)); camera.quaternion.copy(offQ).multiply(rawQ); }
+async function startSensor() {
+  const D = window.DeviceOrientationEvent; if (!D) return false;
+  if (D.requestPermission) try { await D.requestPermission(); } catch {}   // sonucu değil, gelen veriyi esas alırız
+  gotSensor = false; addEventListener('deviceorientation', onOri);
+  for (let i = 0; i < 20 && !gotSensor; i++) await new Promise(r => setTimeout(r, 60));
+  if (gotSensor) center(); else removeEventListener('deviceorientation', onOri);
+  return gotSensor;
+}
+const wake = () => { try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch {} };
+
+$('bAR').onclick = async () => {
+  wake(); $('bAR').disabled = true; $('note').textContent = 'Kamera ve hareket izni bekleniyor…';
+  try { sensor = await startSensor(); } catch { sensor = false; }      // iOS: izin dokunuş anında istenmeli
+  try { await startCam(); $('note').textContent = ''; begin(); }
+  catch (e) {
+    sensor = false; $('note').textContent = e.name === 'NotAllowedError' ? 'Kamera izni verilmedi. Tarayıcının site ayarlarından izin verip tekrar dene ya da sanal odada oyna.' : 'Kamera açılamadı. Sanal odada oynayabilirsin.';
+  }
+  $('bAR').disabled = false;
+};
+$('bRoom').onclick = () => { wake(); stopCam(); sensor = false; yaw = pitch = 0; begin(); };
+$('bAgain').onclick = () => { wake(); begin(); };
+$('bHome').onclick = menu; $('bPause').onclick = pause; $('bGo').onclick = () => { wake(); resume(); }; $('bCenter').onclick = center;
+$('bSound').onclick = e => { sound = !sound; e.target.textContent = sound ? 'Ses açık' : 'Ses kapalı'; e.target.setAttribute('aria-pressed', sound); };
+document.addEventListener('visibilitychange', () => document.hidden && pause());
+
+let drag = null;
+const cv = $('gl');
+cv.addEventListener('pointerdown', e => { if (drag) return; drag = { id: e.pointerId, x: e.clientX, y: e.clientY, m: 0 }; try { cv.setPointerCapture(e.pointerId); } catch {} if (sensor) fire(); });
+cv.addEventListener('pointermove', e => {
+  if (!drag || e.pointerId !== drag.id || sensor || mode !== 'play') return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY; drag.m += Math.abs(dx) + Math.abs(dy);
+  if (drag.m > 8) { const k = 1.5 * CFG.fov * rad / innerHeight; yaw += dx * k; pitch = Math.max(-1.1, Math.min(1.1, pitch + dy * k)); }
+});
+cv.addEventListener('pointerup', e => { if (drag && e.pointerId === drag.id) { if (!sensor && drag.m <= 8) fire(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2); drag = null; } });
+cv.addEventListener('pointercancel', () => drag = null);
+const keys = {};
+addEventListener('keydown', e => { keys[e.key] = 1; if (e.key === ' ' && mode === 'play' && e.target.tagName !== 'BUTTON') { fire(); e.preventDefault(); } });
+addEventListener('keyup', e => keys[e.key] = 0);
+
+/* ---------- Döngü ---------- */
+function arrow() {
+  let bestT = null, bd = 9, seen = false;
+  for (const t of targets) {
+    if (t.kind === 'diken' || t.leave) continue;
+    const v = t.g.position.clone().applyMatrix4(camera.matrixWorldInverse), p = t.g.position.clone().project(camera);
+    if (v.z < 0 && Math.abs(p.x) < 1 && Math.abs(p.y) < 1) { seen = true; break; }
+    const a = Math.atan2(Math.hypot(v.x, v.y), -v.z); if (a < bd) { bd = a; bestT = v; }
+  }
+  const el = $('arrow'); el.hidden = seen || !bestT; if (el.hidden) return;
+  const a = Math.atan2(-bestT.y, bestT.x), x = innerWidth / 2 + Math.cos(a) * (innerWidth / 2 - 36), y = innerHeight / 2 + Math.sin(a) * (innerHeight / 2 - 130);
+  el.style.transform = `translate(${x}px,${y}px) rotate(${a}rad)`;
+}
+const seg = V(0, 0, 0), q2 = new THREE.Quaternion();
+function step(dt) {
+  clockU.value += dt;
+  if (sensor) camera.quaternion.slerp(q2.copy(offQ).multiply(rawQ), 1 - Math.exp(-dt * 28));
+  else {
+    if (mode === 'play') { yaw += ((keys.ArrowLeft || 0) - (keys.ArrowRight || 0)) * dt * 1.8; pitch = Math.max(-1.1, Math.min(1.1, pitch + ((keys.ArrowUp || 0) - (keys.ArrowDown || 0)) * dt * 1.4)); }
+    camera.quaternion.setFromEuler(eul.set(pitch, yaw, 0, 'YXZ'));
+  }
+  camera.updateMatrixWorld();
+  if (mode === 'play') {
+    S.time -= dt; S.cool -= dt; S.next -= dt;
+    const max = Math.min(9, 3 + level());
+    if (S.next <= 0 && targets.length < max) { spawnRandom(); S.next = S.count < 3 ? .25 : Math.max(.35, 1.1 - level() * .1); }
+    const s = Math.ceil(S.time); if (s !== S.tick) { S.tick = s; if (s <= 5 && s > 0) tone(880, 880, .08, 'square', .06); hud(); }
+    for (const t of targets) if (!t.leave && t.age > CFG.omur) t.leave = t.age;
+    if (S.time <= 0) { S.time = 0; finish(); }
+  }
+  for (let i = targets.length; i--;) if (!place(targets[i], dt)) { scene.remove(targets[i].g); targets.splice(i, 1); }
+  for (let i = shots.length; i--;) {
+    const s = shots[i], d = CFG.baloncukHizi * dt; s.age += dt; let got = null, gd = 9;
+    for (const t of targets) { // hareket boyunca en yakın nokta: hızlı baloncuk hedefi atlamaz
+      const u = Math.max(0, Math.min(d, seg.copy(t.g.position).sub(s.p).dot(s.d)));
+      const r = seg.copy(s.p).addScaledVector(s.d, u).distanceTo(t.g.position); if (r < t.g.scale.x * 1.12 + .08 && u < gd) { got = t; gd = u; }
+    }
+    s.p.addScaledVector(s.d, d); s.g.position.copy(s.p).addScaledVector(s.off, Math.max(0, 1 - s.age * 7));
+    if (got && mode === 'play') hit(got, s);
+    if (got || s.age > .55) { if (!got && mode === 'play') { S.combo = 0; hud(); } scene.remove(s.g); shots.splice(i, 1); }
+  }
+  for (let i = caught.length; i--;) {
+    const c = caught[i]; c.age += dt; c.g.position.y += dt * 1.1; c.g.rotation.z += dt * 5; c.g.scale.setScalar(c.s * (1 - c.age * .5));
+    if (c.age > .5) { pop(c.g.position, c.c); scene.remove(c.g); caught.splice(i, 1); }
+  }
+  for (let i = bits.length; i--;) { const b = bits[i]; b.age += dt; b.v.y -= dt * 2.5; b.g.position.addScaledVector(b.v, dt); b.g.scale.setScalar(Math.max(.001, 1 - b.age * 1.6)); if (b.age > .6) { scene.remove(b.g); bits.splice(i, 1); } }
+  if (mode === 'play') arrow();
+}
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  if (mode !== 'pause') step(dt);
+  renderer.render(scene, camera); requestAnimationFrame(loop);
+}
+
+/* Kameranın hiç çalışamayacağı yerde düğmeyi göstermeyiz */
+const pol = document.permissionsPolicy || document.featurePolicy;
+const framed = self !== top && !(pol && pol.allowsFeature('camera'));
+if (framed || !isSecureContext || !navigator.mediaDevices) {
+  $('bAR').hidden = true; $('bRoom').className = 'main';
+  $('note').textContent = framed ? 'Bu önizlemede kamera kapalı. Kameralı AR modu, oyun kendi HTTPS adresinde açılınca görünür.' : 'Kameralı AR modu için sayfanın HTTPS adresinden açılması gerekir.';
+}
+menu(); requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
